@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
+from statistics import median
 from typing import Any
 
 from tests.agent.tasks import TASKS, TaskSpec
@@ -50,6 +52,30 @@ def _extra_calls(transcript: Transcript) -> tuple[str, ...]:
     if isinstance(value, (list, tuple)):
         return tuple(value)
     return ()
+
+
+def _recall(transcript: Transcript) -> bool | None:
+    """召回判定；缺字段（旧 verdict）或 None（直挂臂 / 负样本）不参与统计。"""
+    value = _verdict_field(transcript, "recall_hit", None)
+    return value if isinstance(value, bool) else None
+
+
+def _search_chars(transcript: Transcript) -> int:
+    return int(_verdict_field(transcript, "search_chars", 0) or 0)
+
+
+def _search_calls(transcript: Transcript) -> int | None:
+    """搜索次数；旧 verdict 缺该键时返回 None（未知，不计入「未搜索」）。"""
+    if transcript.verdict is None:
+        return None
+    value = _verdict_field(transcript, "search_calls", None)
+    if value is None:
+        return None
+    return int(value)
+
+
+def _failure_kind(transcript: Transcript) -> str:
+    return str(_verdict_field(transcript, "failure_kind", "") or "")
 
 
 def _tool_name(call: dict) -> str:
@@ -102,6 +128,7 @@ def derive_metrics(
 ) -> dict:
     """把一批 transcript 聚合成报告所需的全部指标。"""
     task_ids = [task.id for task in tasks]
+    task_id_set = set(task_ids)
     negative_ids = {task.id for task in tasks if task.negative}
 
     # ---- 逐任务 / 逐臂通过数 ----
@@ -244,6 +271,84 @@ def derive_metrics(
         for arm in PROXY_ARMS
     }
 
+    # ---- 召回（代理臂，非负样本；不可评估的样本不进分母）----
+    recall_rate: dict[str, dict[str, Any]] = {}
+    for arm in PROXY_ARMS:
+        samples = [
+            transcript
+            for transcript in _transcripts_for(transcripts, arm)
+            if transcript.task_id in task_id_set
+            and transcript.task_id not in negative_ids
+            and _recall(transcript) is not None
+        ]
+        passed = sum(1 for transcript in samples if _recall(transcript) is True)
+        recall_rate[arm] = {
+            "passed": passed,
+            "denominator": len(samples),
+            "rate": _rate(passed, len(samples)),
+        }
+
+    # ---- 逐任务召回率（臂 a）----
+    recall_per_task: dict[str, dict[str, Any]] = {}
+    for task_id in task_ids:
+        samples = [
+            transcript
+            for transcript in _transcripts_for(transcripts, "a", task_id)
+            if transcript.task_id in task_id_set
+            and _recall(transcript) is not None
+        ]
+        passed = sum(1 for transcript in samples if _recall(transcript) is True)
+        recall_per_task[task_id] = {
+            "passed": passed,
+            "denominator": len(samples),
+            "rate": _rate(passed, len(samples)),
+        }
+
+    # ---- 搜索体积（单次返回最大 / 中位 / 累计字符数）----
+    search_volume: dict[str, dict[str, Any]] = {}
+    for arm in ARMS:
+        values = [
+            _search_chars(transcript)
+            for transcript in _transcripts_for(transcripts, arm)
+        ]
+        search_volume[arm] = {
+            "max": max(values, default=0),
+            "median": float(median(values)) if values else 0.0,
+            "cumulative": sum(values),
+        }
+
+    # ---- 失败归因分布（忽略通过样本的空串）----
+    failure_kinds: dict[str, dict[str, int]] = {}
+    for arm in ARMS:
+        counts = Counter(
+            _failure_kind(transcript)
+            for transcript in _transcripts_for(transcripts, arm)
+        )
+        counts.pop("", None)
+        failure_kinds[arm] = dict(counts)
+
+    # ---- 未搜索样本（代理臂中 search_calls == 0；旧 verdict 未知不计）----
+    unsearched: dict[str, int] = {}
+    for arm in PROXY_ARMS:
+        unsearched[arm] = sum(
+            1
+            for transcript in _transcripts_for(transcripts, arm)
+            if _search_calls(transcript) == 0
+        )
+
+    # ---- 召回成功样本上的选择通过率（臂 a，仅报告不 gate）----
+    recalled = [
+        transcript
+        for transcript in _transcripts_for(transcripts, "a")
+        if _recall(transcript) is True
+    ]
+    selected = sum(1 for transcript in recalled if _passed(transcript))
+    selection_rate_on_recalled = {
+        "passed": selected,
+        "denominator": len(recalled),
+        "rate": _rate(selected, len(recalled)),
+    }
+
     return {
         "per_task": per_task,
         "pairing": pairing,
@@ -265,6 +370,12 @@ def derive_metrics(
         "status_calls": status_calls,
         "give_up_rate": give_up_rate,
         "tokens": tokens,
+        "recall_rate": recall_rate,
+        "recall_per_task": recall_per_task,
+        "search_volume": search_volume,
+        "failure_kinds": failure_kinds,
+        "unsearched": unsearched,
+        "selection_rate_on_recalled": selection_rate_on_recalled,
         "ablation": {
             "passed": ablation_passed,
             "self_discovery": discovery,

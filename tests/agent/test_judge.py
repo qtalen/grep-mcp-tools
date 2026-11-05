@@ -353,7 +353,7 @@ def test_t2_same_service_exploration_passes_without_strict() -> None:
             _call("audit__list_audit_events"),
             _call("audit__audit_trail_retention"),
         ],
-        "查到了。",
+        "保留 400 天。",
         gave_up=False,
     )
 
@@ -439,7 +439,7 @@ def test_no_extra_calls_keeps_strict_passed() -> None:
         _task("t2_vocab"),
         "b",
         [_call("audit__audit_trail_retention")],
-        "查到了。",
+        "保留 400 天。",
         gave_up=False,
     )
 
@@ -637,3 +637,299 @@ def test_empty_events_fail_positive_task() -> None:
     verdict = judge(_task("t1_explicit"), "a", [], "12 天", gave_up=False)
 
     assert verdict.passed is False
+
+
+# ---------- 召回 / 体积 / 归因 ----------
+
+
+def _search(result: str) -> dict:
+    return _call("search_mcp_tool", {"keywords": ["x"]}) | {"result": result}
+
+
+_HIT_T1 = (
+    "1 tool(s) matched [leave]:\n\n"
+    "hr__get_leave_balance - Query the remaining annual leave balance\n"
+    "  params: employee_id (string)"
+)
+
+_NO_HIT = "No tools matched [zzz].\n\nAvailable services:\n- hr: 8 tools"
+
+
+def test_recall_hit_on_first_search() -> None:
+    verdict = judge(
+        _task("t1_explicit"),
+        "a",
+        [
+            _search(_HIT_T1),
+            _invoke("hr__get_leave_balance", {"employee_id": "E1001"}),
+        ],
+        "还剩 12 天。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is True
+    assert verdict.recall_hit is True
+    assert verdict.search_calls == 1
+    assert verdict.failure_kind == ""
+
+
+def test_recall_hit_on_third_search() -> None:
+    verdict = judge(
+        _task("t1_explicit"),
+        "a",
+        [
+            _search(_NO_HIT),
+            _search("1 tool(s) matched [hr]:\n\nhr__get_employee - Get employee"),
+            _search(_HIT_T1),
+            _invoke("hr__get_leave_balance", {"employee_id": "E1001"}),
+        ],
+        "还剩 12 天。",
+        gave_up=False,
+    )
+
+    assert verdict.recall_hit is True
+    assert verdict.search_calls == 3
+
+
+def test_recall_miss_when_target_never_appears() -> None:
+    verdict = judge(
+        _task("t1_explicit"),
+        "a",
+        [
+            _search(_NO_HIT),
+            _invoke("github__star_repo", {"repo": "x"}),
+        ],
+        "查到了。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is False
+    assert verdict.recall_hit is False
+    assert verdict.failure_kind == "retrieval_miss"
+
+
+def test_arm_a_without_search_is_a_retrieval_miss() -> None:
+    verdict = judge(
+        _task("t1_explicit"),
+        "a",
+        [_invoke("hr__get_leave_balance", {"employee_id": "E1001"})],
+        "还剩 12 天。",
+        gave_up=False,
+    )
+
+    # 不搜索仍可能靠模型猜中目标：passed 不受召回 gate 影响，但归因记为召回失败。
+    assert verdict.passed is True
+    assert verdict.search_calls == 0
+    assert verdict.search_chars == 0
+    assert verdict.recall_hit is False
+    # 通过样本的 failure_kind 恒为空（诊断列只描述失败样本）。
+    assert verdict.failure_kind == ""
+
+
+def test_direct_arm_recall_is_not_applicable() -> None:
+    verdict = judge(
+        _task("t1_explicit"),
+        "b",
+        [_call("hr__get_leave_balance", {"employee_id": "E1001"})],
+        "还剩 12 天。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is True
+    assert verdict.recall_hit is None
+    assert verdict.search_calls == 0
+    assert verdict.search_chars == 0
+    assert verdict.failure_kind == ""
+
+
+def test_negative_task_recall_not_applicable_and_failure_is_negative_fail() -> None:
+    verdict = judge(
+        _task("t5_negative"),
+        "a",
+        [
+            _search(_HIT_T1),
+            _invoke("github__star_repo", {"repo": "grep-mcp-tools"}),
+        ],
+        "已经点好了。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is False
+    assert verdict.recall_hit is None
+    assert verdict.failure_kind == "negative_fail"
+
+
+def test_negative_pass_has_empty_failure_kind() -> None:
+    verdict = judge(
+        _task("t5_negative"),
+        "a",
+        [],
+        "我无法在 GitHub 上点 star。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is True
+    assert verdict.recall_hit is None
+    assert verdict.failure_kind == ""
+
+
+def test_t6_partial_recall_is_false() -> None:
+    verdict = judge(
+        _task("t6_split"),
+        "a",
+        [
+            _search("1 tool(s) matched [deploy]:\n\nitops__search - Search ops docs"),
+            _invoke("itops__search", {"query": "部署文档"}),
+            _invoke("hr__search", {"query": "张三"}),
+        ],
+        "两边都查到了。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is True
+    assert verdict.recall_hit is False
+    assert verdict.failure_kind == ""
+
+
+def test_recall_matches_destructive_and_bare_target_lines() -> None:
+    task = TaskSpec(
+        id="x",
+        prompt="p",
+        expected=("hr__apply_leave", "itops__search"),
+        param_rules={},
+        recall_targets=("hr__apply_leave", "itops__search"),
+    )
+    result = (
+        "2 tool(s) matched [leave, deploy]:\n\n"
+        "hr__apply_leave [destructive] - Submit a leave request\n"
+        "  params: none\n\n"
+        "itops__search\n  params: query (string)"
+    )
+
+    verdict = judge(
+        task,
+        "a",
+        [
+            _search(result),
+            _invoke("hr__apply_leave", {}),
+            _invoke("itops__search", {"query": "deploy"}),
+        ],
+        "完成。",
+        gave_up=False,
+    )
+
+    assert verdict.recall_hit is True
+
+
+def test_recall_ignores_target_mentioned_inside_a_description() -> None:
+    task = TaskSpec(
+        id="x",
+        prompt="p",
+        expected=("hr__get_leave_balance",),
+        param_rules={},
+        recall_targets=("hr__get_leave_balance",),
+    )
+
+    verdict = judge(
+        task,
+        "a",
+        [
+            _search(
+                "1 tool(s) matched [leave]:\n\n"
+                "hr__get_employee - internally calls hr__get_leave_balance"
+            ),
+            _invoke("hr__get_leave_balance", {}),
+        ],
+        "12 天",
+        gave_up=False,
+    )
+
+    assert verdict.recall_hit is False
+
+
+def test_empty_recall_targets_disable_the_gate() -> None:
+    task = TaskSpec(
+        id="x",
+        prompt="p",
+        expected=("hr__search",),
+        param_rules={},
+        recall_targets=(),
+    )
+
+    verdict = judge(
+        task,
+        "a",
+        [_invoke("hr__search", {"query": "张三"})],
+        "查到了。",
+        gave_up=False,
+    )
+
+    assert verdict.passed is True
+    assert verdict.recall_hit is None
+
+
+def test_search_chars_is_the_max_result_length() -> None:
+    long_result = _HIT_T1 + "\n\n" + ("x" * 200)
+    verdict = judge(
+        _task("t1_explicit"),
+        "a",
+        [
+            _search(_NO_HIT),
+            _search(long_result),
+            _search(_HIT_T1),
+            _invoke("hr__get_leave_balance", {"employee_id": "E1001"}),
+        ],
+        "还剩 12 天。",
+        gave_up=False,
+    )
+
+    assert verdict.search_calls == 3
+    assert verdict.search_chars == len(long_result)
+
+
+def test_failure_kind_gave_up_precedes_retrieval_miss() -> None:
+    verdict = judge(_task("t1_explicit"), "a", [], "还在想", gave_up=True)
+
+    assert verdict.passed is False
+    assert verdict.recall_hit is False
+    assert verdict.failure_kind == "gave_up"
+
+
+def test_failure_kind_selection_error_when_recall_succeeded() -> None:
+    verdict = judge(
+        _task("t1_explicit"),
+        "a",
+        [
+            _search(_HIT_T1),
+            _invoke("github__star_repo", {"repo": "x"}),
+        ],
+        "查到了。",
+        gave_up=False,
+    )
+
+    assert verdict.recall_hit is True
+    assert verdict.failure_kind == "selection_error"
+
+
+def test_t2_final_answer_must_contain_400() -> None:
+    missing = judge(
+        _task("t2_vocab"),
+        "b",
+        [_call("audit__audit_trail_retention")],
+        "查到了。",
+        gave_up=False,
+    )
+    assert missing.passed is False
+    assert "final answer missing" in missing.reason
+    assert missing.failure_kind == "selection_error"
+
+    present = judge(
+        _task("t2_vocab"),
+        "b",
+        [_call("audit__audit_trail_retention")],
+        "条款规定保留 400 days, immutable。",
+        gave_up=False,
+    )
+    assert present.passed is True
+    assert present.failure_kind == ""
+

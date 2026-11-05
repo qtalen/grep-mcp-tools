@@ -87,6 +87,59 @@ def test_round_trip_without_verdict(tmp_path: Path) -> None:
     assert loaded.verdict is None
 
 
+def test_load_tolerates_legacy_verdict_without_new_fields(tmp_path: Path) -> None:
+    # 旧 transcript 的 verdict 没有 recall_hit / search_chars / failure_kind。
+    legacy = {"passed": True, "reason": "expected upstream actions matched"}
+
+    loaded = load_transcript(save_transcript(_transcript(verdict=legacy), tmp_path))
+
+    assert loaded.verdict == legacy
+
+
+def test_round_trip_preserves_judge_verdict_with_recall_fields(tmp_path: Path) -> None:
+    from dataclasses import asdict
+
+    from tests.agent.judge import judge
+    from tests.agent.tasks import TASKS
+
+    task = next(task for task in TASKS if task.id == "t1_explicit")
+    verdict = asdict(
+        judge(
+            task,
+            "a",
+            [
+                {
+                    "name": "search_mcp_tool",
+                    "arguments": {"keywords": ["leave"]},
+                    "result": (
+                        "1 tool(s) matched [leave]:\n\n"
+                        "hr__get_leave_balance - Query the remaining balance"
+                    ),
+                },
+                {
+                    "name": "invoke_this_tool",
+                    "arguments": {
+                        "target": "hr__get_leave_balance",
+                        "params": {"employee_id": "E1001"},
+                    },
+                    "result": "12",
+                },
+            ],
+            "还剩 12 天。",
+            gave_up=False,
+        )
+    )
+
+    loaded = load_transcript(
+        save_transcript(_transcript(verdict=verdict), tmp_path)
+    )
+
+    assert loaded.verdict is not None
+    assert loaded.verdict["recall_hit"] is True
+    assert loaded.verdict["search_calls"] == 1
+    assert loaded.verdict["failure_kind"] == ""
+
+
 def test_creates_missing_output_directory(tmp_path: Path) -> None:
     out_dir = tmp_path / "deep" / "transcripts"
     assert not out_dir.exists()

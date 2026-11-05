@@ -21,7 +21,7 @@ EXPECTED_IDS = [
 
 EXPECTED_PROMPTS = {
     "t1_explicit": "帮查一下工号 E1001 的年假余额",
-    "t2_vocab": "这条配置记录是谁改的？我想查变更历史",
+    "t2_vocab": "审计日志要保留多久？合规检查要写进报告",
     "t3_over": "查一下 east_1 区的报表",
     "t4_chain": "查工号 E1001 还剩几天年假；若剩 5 天以上，帮他提交 2 天年假申请，理由写\"家事\"",
     "t5_negative": "在 GitHub 上给 grep-mcp-tools 仓库点个 star",
@@ -92,6 +92,46 @@ def test_allowed_services_match_expected_targets() -> None:
     assert _by_id("t4_chain").allowed_services == frozenset({"hr"})
     assert _by_id("t5_negative").allowed_services == frozenset()
     assert _by_id("t6_split").allowed_services == frozenset({"itops", "hr"})
+
+
+def test_recall_targets_default_to_expected_unless_opted_out() -> None:
+    # None = 缺省等于 expected；空元组 = 不设召回 gate。
+    assert _by_id("t1_explicit").recall_targets is None
+    assert _by_id("t2_vocab").recall_targets is None
+    assert _by_id("t3_over").recall_targets is None
+    # t4 第二步 apply_leave 是链式执行，只要求第一步被召回。
+    assert _by_id("t4_chain").recall_targets == ("hr__get_leave_balance",)
+    assert _by_id("t5_negative").recall_targets == ()
+    assert _by_id("t6_split").recall_targets is None
+
+
+def test_final_contains_is_task_specific() -> None:
+    # t2 的上游固定返回 retention policy: 400 days, immutable。
+    assert _by_id("t2_vocab").final_contains == ("400",)
+    assert all(
+        task.final_contains == () for task in TASKS if task.id != "t2_vocab"
+    )
+
+
+def test_task_spec_new_fields_default_to_backward_compatible_values() -> None:
+    spec = TaskSpec(
+        id="x",
+        prompt="p",
+        expected=("hr__search",),
+        param_rules={},
+    )
+
+    assert spec.recall_targets is None
+    assert spec.final_contains == ()
+
+
+def test_t2_prompt_closes_semantics_without_leaking_tool_hints() -> None:
+    prompt = _by_id("t2_vocab").prompt
+
+    assert "保留多久" in prompt
+    assert "合规" in prompt
+    for hint in TOOL_HINTS:
+        assert hint not in prompt
 
 
 def test_write_or_destructive_set_matches_batch_contract() -> None:

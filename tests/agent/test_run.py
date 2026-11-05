@@ -11,10 +11,12 @@ import pytest
 
 from tests.agent.config import AgentConfig, ConfigError
 from tests.agent.loop import ChatResponse, Usage
+from tests.agent.metrics import derive_metrics
 from tests.agent.run import (
     ChatRetryError,
     OpenAIChat,
     _load_resident,
+    _record_failure,
     _run_chat_with_retry,
     backoff_schedule,
     build_parser,
@@ -99,7 +101,20 @@ def test_default_flags() -> None:
     assert args.reps == 5
     assert args.judge_only is False
     assert args.report_only is False
+    assert args.force is False
     assert Path(args.transcripts_dir) == Path("tests/agent/transcripts")
+
+
+def test_force_flag_is_parsed() -> None:
+    assert parse_args(["--force"]).force is True
+
+
+def test_readme_force_command_is_accepted() -> None:
+    # README 里重跑 t2 的标准命令必须与 build_parser() 的旗标一致。
+    args = parse_args(["--tasks", "t2_vocab", "--force"])
+
+    assert args.tasks == ["t2_vocab"]
+    assert args.force is True
 
 
 def test_flags_can_be_narrowed() -> None:
@@ -470,9 +485,11 @@ def test_run_experiment_records_failure_and_continues(
         )
     )
 
-    assert result == resident
+    assert result["a"] == resident["a"]
+    # 没有索引文件时不得写 0（会把旧的体积基准覆盖成无效值）。
+    assert result["full_index_chars"] is None
     saved = json.loads((tmp_path / "resident.json").read_text(encoding="utf-8"))
-    assert saved == resident
+    assert saved == result
 
     first_path = tmp_path / "a-t1_explicit-r1.json"
     first = load_transcript(first_path)
@@ -485,6 +502,10 @@ def test_run_experiment_records_failure_and_continues(
         "hallucinated": False,
         "strict_passed": False,
         "extra_calls": [],
+        "recall_hit": False,
+        "search_chars": 0,
+        "search_calls": 0,
+        "failure_kind": "gave_up",
     }
     assert is_run_complete(first_path) is True
 
@@ -513,3 +534,171 @@ async def test_chat_retry_exhausted_raises_chat_retry_error(monkeypatch) -> None
             [],
             attempts=0,
         )
+
+
+# ---------- 强制重跑 ----------
+
+
+def _run_args(tmp_path: Path, *extra: str) -> object:
+    return parse_args(
+        [
+            "--arms",
+            "a",
+            "--tasks",
+            "t1_explicit",
+            "--reps",
+            "1",
+            "--transcripts-dir",
+            str(tmp_path),
+            *extra,
+        ]
+    )
+
+
+def _cfg() -> AgentConfig:
+    return AgentConfig(base_url="http://example/v1", api_key="sk-test")
+
+
+def test_complete_transcript_is_skipped_without_force(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _patch_experiment(monkeypatch)
+    save_transcript(
+        _transcript({"passed": False, "reason": "stale", "hallucinated": False}),
+        tmp_path,
+    )
+    chat = _FlakyChat(fail_on=0)
+
+    asyncio.run(run_experiment(_run_args(tmp_path), chat=chat, cfg=_cfg()))
+
+    assert chat.calls == 0
+    unchanged = load_transcript(tmp_path / "a-t1_explicit-r1.json")
+    assert unchanged.final_text == ""
+    assert unchanged.verdict is not None
+    assert unchanged.verdict["reason"] == "stale"
+
+
+def test_force_reruns_complete_transcript(monkeypatch, tmp_path: Path) -> None:
+    _patch_experiment(monkeypatch)
+    save_transcript(
+        _transcript({"passed": False, "reason": "stale", "hallucinated": False}),
+        tmp_path,
+    )
+    chat = _FlakyChat(fail_on=0)
+
+    asyncio.run(
+        run_experiment(_run_args(tmp_path, "--force"), chat=chat, cfg=_cfg())
+    )
+
+    assert chat.calls == 1
+    updated = load_transcript(tmp_path / "a-t1_explicit-r1.json")
+    assert updated.final_text == "done"
+    assert updated.verdict is not None
+    assert updated.verdict["reason"] != "stale"
+
+
+def test_judge_only_ignores_force(monkeypatch, tmp_path: Path) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "tests.agent.run.run_experiment",
+        lambda *args, **kwargs: calls.append(1) or {},
+    )
+    save_transcript(
+        _transcript({"passed": False, "reason": "stale", "hallucinated": False}),
+        tmp_path,
+    )
+
+    code = main(["--judge-only", "--force", "--transcripts-dir", str(tmp_path)])
+
+    assert code == 0
+    assert calls == []
+
+
+def test_run_experiment_persists_full_index_chars(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _patch_experiment(monkeypatch)
+
+    def fake_write_config(directory, servers, settings=None):
+        index_dir = Path(directory) / "tools_index"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        (index_dir / "hr.jsonl").write_text(
+            '{"a":1}\n{"b":2}\n', encoding="utf-8"
+        )
+        (index_dir / "itops.jsonl").write_text('{"c":3}\n', encoding="utf-8")
+        return Path(directory) / "config.json"
+
+    monkeypatch.setattr("tests.agent.run.write_config", fake_write_config)
+
+    result = asyncio.run(
+        run_experiment(
+            _run_args(tmp_path), chat=_FlakyChat(fail_on=0), cfg=_cfg()
+        )
+    )
+
+    expected = len('{"a":1}') + len('{"b":2}') + len('{"c":3}')
+    assert result["full_index_chars"] == expected
+    saved = json.loads((tmp_path / "resident.json").read_text(encoding="utf-8"))
+    assert saved["full_index_chars"] == expected
+
+
+def test_partial_rerun_preserves_existing_full_index_chars(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # 不含代理臂的部分重跑（索引目录不存在）不得把旧值覆盖成 0/None。
+    _patch_experiment(monkeypatch)
+    (tmp_path / "resident.json").write_text(
+        json.dumps({"full_index_chars": 12345}), encoding="utf-8"
+    )
+
+    result = asyncio.run(
+        run_experiment(
+            _run_args(tmp_path), chat=_FlakyChat(fail_on=0), cfg=_cfg()
+        )
+    )
+
+    assert result["full_index_chars"] == 12345
+    saved = json.loads((tmp_path / "resident.json").read_text(encoding="utf-8"))
+    assert saved["full_index_chars"] == 12345
+
+
+# ---------- 兜底 verdict 的新字段 ----------
+
+
+def _task(task_id: str):
+    return next(task for task in TASKS if task.id == task_id)
+
+
+def test_record_failure_verdict_feeds_recall_and_attribution(
+    tmp_path: Path,
+) -> None:
+    transcript = _record_failure(
+        "a", _task("t1_explicit"), 1, RuntimeError("boom"), 0.1, "sk-test", tmp_path
+    )
+
+    assert transcript.verdict["failure_kind"] == "gave_up"
+    assert transcript.verdict["search_chars"] == 0
+    assert transcript.verdict["search_calls"] == 0
+    assert transcript.verdict["recall_hit"] is False
+
+    metrics = derive_metrics([transcript], TASKS)
+    assert metrics["recall_rate"]["a"]["denominator"] == 1
+    assert metrics["failure_kinds"]["a"] == {"gave_up": 1}
+    assert metrics["unsearched"]["a"] == 1
+
+
+def test_record_failure_recall_hit_is_none_for_direct_and_negative(
+    tmp_path: Path,
+) -> None:
+    direct = _record_failure(
+        "b", _task("t1_explicit"), 1, RuntimeError("boom"), 0.1, "sk-test", tmp_path
+    )
+    negative = _record_failure(
+        "a", _task("t5_negative"), 1, RuntimeError("boom"), 0.1, "sk-test", tmp_path
+    )
+
+    assert direct.verdict["recall_hit"] is None
+    assert negative.verdict["recall_hit"] is None
+    assert direct.verdict["failure_kind"] == "gave_up"
+    assert negative.verdict["failure_kind"] == "gave_up"
+

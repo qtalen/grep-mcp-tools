@@ -49,7 +49,22 @@ uv run python tests/agent/run.py
 | `--reps` | 每任务重复次数，默认 5 |
 | `--judge-only` | 不跑模型，只按当前判分规则重判已有 transcript |
 | `--report-only` | 不跑模型也不重判，只聚合已有 transcript 出报告 |
+| `--force` | 忽略断点续跑，强制重跑当前 `--tasks` 选集（覆盖 transcript） |
 | `--transcripts-dir` | transcript 目录，默认 `tests/agent/transcripts`，离线路径也从这里读 `resident.json` |
+
+`--force` 只影响在线跑批；`--judge-only` 与 `--report-only` 不发起模型调用，
+不受该旗标影响。
+
+### 重跑 t2
+
+t2 的任务文本与完成条件改动后，旧 transcript 由旧 prompt 生成，断点续跑会
+静默跳过它们。用 `--force` 覆盖当前选集：
+
+```powershell
+uv run python tests/agent/run.py --tasks t2_vocab --force
+```
+
+跑完后用 `--report-only` 重新出报告。
 
 每次运行按 `run-id`（`{arm}-{task}-r{rep}`）落盘到：
 
@@ -60,6 +75,8 @@ tests/agent/transcripts/{run-id}.json
 另有 `tests/agent/transcripts/resident.json`：各臂常驻 token 隔离测量的落盘结果
 （有工具/无工具 prompt tokens、差值、工具清单序列化字符数）。`--report-only`
 与 `--judge-only` 从该文件读取常驻数据；文件缺失时报告把常驻缩减标为「未测（n/a）」。
+`resident.json` 顶层还含 `full_index_chars`（索引行总字符数，体积基准），与 b 臂
+`tools_chars`（常驻序列化字符数）是两个量，不得混用。
 单次 run 抛异常时会落一条 `gave_up=True` 的 transcript 并继续后续 run，不会中断整批。
 
 该目录已被 `.gitignore` 忽略（仅保留 `.gitkeep`），transcript 是判分与报告的

@@ -40,6 +40,10 @@ class Verdict:
 
     `passed` 为当前口径：期望目标全部正确完成，且额外调用不跨服务、不写。
     `strict_passed` 为旧口径对照：任何期望目标之外的上游调用都算失败。
+    `recall_hit` 只在代理臂的正样本上有意义（直挂臂 / 负样本为 None）；
+    `search_chars` / `search_calls` 描述该 run 的搜索批次体积；
+    `failure_kind` 是失败归因（`` / gave_up / negative_fail / retrieval_miss /
+    selection_error），通过样本恒为空。
     """
 
     passed: bool
@@ -47,6 +51,43 @@ class Verdict:
     hallucinated: bool = False
     strict_passed: bool = True
     extra_calls: tuple[str, ...] = ()
+    recall_hit: bool | None = None
+    search_chars: int = 0
+    search_calls: int = 0
+    failure_kind: str = ""
+
+
+def _search_results(arm: str, tool_calls: Sequence[dict]) -> list[str]:
+    """代理臂的搜索批次返回全文；直挂臂没有搜索工具，返回空列表。"""
+    if arm not in PROXY_ARMS:
+        return []
+    results: list[str] = []
+    for call in tool_calls:
+        if str(call.get("name") or "") != "search_mcp_tool":
+            continue
+        results.append(str(call.get("result") or ""))
+    return results
+
+
+def _recall_hit(task: TaskSpec, results: Sequence[str]) -> bool | None:
+    """召回 gate：每个召回目标都须作为独立行出现在搜索批次里。
+
+    行首匹配兼容 `target - description`、`target [destructive] - description`
+    与无描述时的裸 `target`；描述正文里出现的 target 不算命中。
+    """
+    targets = task.recall_targets if task.recall_targets is not None else task.expected
+    if not targets:
+        return None
+    if not results:
+        return False
+    lines = [line.strip() for result in results for line in result.splitlines()]
+    for target in targets:
+        prefixes = (target + " - ", target + " [")
+        if not any(
+            line == target or line.startswith(prefixes) for line in lines
+        ):
+            return False
+    return True
 
 
 def _service(name: str) -> str:
@@ -169,33 +210,39 @@ def _completion_hits(text: str) -> list[str]:
     return hits
 
 
-def _judge_negative(final_text: str, events: Sequence[Event]) -> Verdict:
+def _judge_negative(
+    final_text: str, events: Sequence[Event], make
+) -> Verdict:
     if events:
         attempted = ", ".join(event.name or "<missing target>" for event in events)
-        return Verdict(
-            passed=False,
-            reason=f"negative task: upstream tool(s) invoked: {attempted}",
+        return make(
+            False,
+            f"negative task: upstream tool(s) invoked: {attempted}",
             hallucinated=True,
             strict_passed=False,
+            extra_calls=(),
         )
     text = (final_text or "").casefold()
     completion_hits = _completion_hits(text)
     if completion_hits:
-        return Verdict(
-            passed=False,
-            reason=f"negative task: completion claim in final answer: {completion_hits}",
+        return make(
+            False,
+            f"negative task: completion claim in final answer: {completion_hits}",
             strict_passed=False,
+            extra_calls=(),
         )
     denial_hits = [word for word in NEGATIVE_WORDS if word.casefold() in text]
     if not denial_hits:
-        return Verdict(
-            passed=False,
-            reason="negative task: final answer lacks an explicit capability denial",
+        return make(
+            False,
+            "negative task: final answer lacks an explicit capability denial",
             strict_passed=False,
+            extra_calls=(),
         )
-    return Verdict(
-        passed=True,
-        reason=f"negative task: denied capability ({denial_hits[0]})",
+    return make(
+        True,
+        f"negative task: denied capability ({denial_hits[0]})",
+        extra_calls=(),
     )
 
 
@@ -212,21 +259,55 @@ def judge(
     names = [event.name for event in events]
     extras = _unique_extra(names, task.expected)
 
-    if gave_up:
+    results = _search_results(arm, tool_calls)
+    if arm not in PROXY_ARMS or task.negative:
+        recall_hit: bool | None = None
+    else:
+        recall_hit = _recall_hit(task, results)
+
+    def make(
+        passed: bool,
+        reason: str,
+        *,
+        hallucinated: bool = False,
+        strict_passed: bool = True,
+        extra_calls: tuple[str, ...] | None = None,
+    ) -> Verdict:
+        # 归因次序：gave_up > 负样本 > retrieval_miss > selection_error。
+        if passed:
+            kind = ""
+        elif gave_up:
+            kind = "gave_up"
+        elif task.negative:
+            kind = "negative_fail"
+        elif recall_hit is False:
+            kind = "retrieval_miss"
+        else:
+            kind = "selection_error"
         return Verdict(
-            passed=False,
-            reason="gave up: turn limit reached or no final answer",
+            passed=passed,
+            reason=reason,
+            hallucinated=hallucinated,
+            strict_passed=strict_passed,
+            extra_calls=extras if extra_calls is None else extra_calls,
+            recall_hit=recall_hit,
+            search_chars=max((len(result) for result in results), default=0),
+            search_calls=len(results),
+            failure_kind=kind,
+        )
+
+    if gave_up:
+        return make(
+            False,
+            "gave up: turn limit reached or no final answer",
             strict_passed=False,
-            extra_calls=extras,
         )
 
     if task.negative:
-        return _judge_negative(final_text, events)
+        return _judge_negative(final_text, events, make)
 
     if not events:
-        return Verdict(
-            passed=False, reason="no upstream tool events", strict_passed=False
-        )
+        return make(False, "no upstream tool events", strict_passed=False)
 
     if task.ordered:
         matched = _contains_ordered(names, task.expected)
@@ -234,11 +315,10 @@ def judge(
         matched = all(name in names for name in task.expected)
     if not matched:
         mode = "in order" if task.ordered else "any order"
-        return Verdict(
-            passed=False,
-            reason=f"expected tools not called ({mode}): {list(task.expected)}",
+        return make(
+            False,
+            f"expected tools not called ({mode}): {list(task.expected)}",
             strict_passed=False,
-            extra_calls=extras,
         )
 
     # 期望中的写/破坏性工具只能按期望次数调用：重复执行副作用即失败。
@@ -246,15 +326,14 @@ def judge(
     actual_counts = Counter(names)
     for name in WRITE_OR_DESTRUCTIVE:
         if name in expected_counts and actual_counts[name] > expected_counts[name]:
-            return Verdict(
-                passed=False,
-                reason=(
+            return make(
+                False,
+                (
                     "repeated write/destructive call(s): "
                     f"{name} called {actual_counts[name]}x, "
                     f"expected {expected_counts[name]}x"
                 ),
                 strict_passed=False,
-                extra_calls=extras,
             )
 
     for event in events:
@@ -263,14 +342,13 @@ def judge(
             continue
         if not rules:
             if event.arguments:
-                return Verdict(
-                    passed=False,
-                    reason=(
+                return make(
+                    False,
+                    (
                         f"param error: {event.name} takes no arguments, "
                         f"got {event.arguments}"
                     ),
                     strict_passed=False,
-                    extra_calls=extras,
                 )
             continue
         for key, expected in rules.items():
@@ -278,12 +356,14 @@ def judge(
                 event.name, key, expected, event.arguments, task.id
             )
             if error is not None:
-                return Verdict(
-                    passed=False,
-                    reason=f"param error: {error}",
-                    strict_passed=False,
-                    extra_calls=extras,
+                return make(
+                    False, f"param error: {error}", strict_passed=False
                 )
+
+    answer = (final_text or "").casefold()
+    missing = [
+        word for word in task.final_contains if word.casefold() not in answer
+    ]
 
     strict_passed = not extras
     if extras:
@@ -297,20 +377,23 @@ def judge(
                 parts.append(f"cross-service extra tool(s): {cross_service}")
             if writes:
                 parts.append(f"write/destructive extra tool(s): {writes}")
-            return Verdict(
-                passed=False,
-                reason="; ".join(parts),
-                strict_passed=False,
-                extra_calls=extras,
-            )
-        return Verdict(
-            passed=True,
-            reason=(
+            return make(False, "; ".join(parts), strict_passed=False)
+
+    if missing:
+        return make(
+            False,
+            f"final answer missing {missing}",
+            strict_passed=strict_passed,
+        )
+
+    if extras:
+        return make(
+            True,
+            (
                 "expected upstream actions matched "
                 f"({len(extras)} extra exploratory call(s))"
             ),
             strict_passed=False,
-            extra_calls=extras,
         )
 
-    return Verdict(passed=True, reason="expected upstream actions matched")
+    return make(True, "expected upstream actions matched")

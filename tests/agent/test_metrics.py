@@ -7,6 +7,7 @@ from tests.agent.tasks import TASKS
 from tests.agent.transcript import Transcript, make_run_id
 
 _DEFAULT = object()
+_MISSING = object()
 
 
 def _verdict(
@@ -15,14 +16,27 @@ def _verdict(
     hallucinated: bool = False,
     strict_passed: bool = True,
     extra_calls: tuple[str, ...] = (),
+    recall_hit: object = _MISSING,
+    search_chars: object = _MISSING,
+    search_calls: object = _MISSING,
+    failure_kind: object = _MISSING,
 ) -> dict:
-    return {
+    verdict = {
         "passed": passed,
         "reason": reason,
         "hallucinated": hallucinated,
         "strict_passed": strict_passed,
         "extra_calls": list(extra_calls),
     }
+    if recall_hit is not _MISSING:
+        verdict["recall_hit"] = recall_hit
+    if search_chars is not _MISSING:
+        verdict["search_chars"] = search_chars
+    if search_calls is not _MISSING:
+        verdict["search_calls"] = search_calls
+    if failure_kind is not _MISSING:
+        verdict["failure_kind"] = failure_kind
+    return verdict
 
 
 def _call(name: str, result: str = "", **arguments: object) -> dict:
@@ -419,3 +433,223 @@ def test_transcript_without_verdict_is_not_counted_as_pass() -> None:
     metrics = derive_metrics(transcripts, TASKS)
 
     assert metrics["per_task"]["t1_explicit"]["a"] == 0
+
+
+# ---------- 召回 / 体积 / 归因 ----------
+
+
+def test_recall_rate_covers_proxy_arms_on_non_negative_samples() -> None:
+    transcripts = [
+        _transcript(
+            "a", "t1_explicit", 1, verdict=_verdict(True, recall_hit=True)
+        ),
+        _transcript("a", "t1_explicit", 2, verdict=_verdict(False, recall_hit=False)),
+        _transcript("a", "t2_vocab", 1, verdict=_verdict(True, recall_hit=True)),
+        # 负样本不进分母。
+        _transcript("a", "t5_negative", 1, verdict=_verdict(True, recall_hit=None)),
+        # 直挂臂不参与召回统计。
+        _transcript("b", "t1_explicit", 1, verdict=_verdict(True)),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["recall_rate"] == {
+        "a": {"passed": 2, "denominator": 3, "rate": 2 / 3},
+        "c": {"passed": 0, "denominator": 0, "rate": 0.0},
+        "d": {"passed": 0, "denominator": 0, "rate": 0.0},
+    }
+
+
+def test_recall_per_task_is_arm_a_only() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, verdict=_verdict(True, recall_hit=True)),
+        _transcript("a", "t1_explicit", 2, verdict=_verdict(True, recall_hit=False)),
+        _transcript("a", "t6_split", 1, verdict=_verdict(True, recall_hit=True)),
+        _transcript("b", "t1_explicit", 1, verdict=_verdict(True, recall_hit=True)),
+        _transcript("a", "t5_negative", 1, verdict=_verdict(True, recall_hit=None)),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["recall_per_task"]["t1_explicit"] == {
+        "passed": 1,
+        "denominator": 2,
+        "rate": 0.5,
+    }
+    assert metrics["recall_per_task"]["t6_split"] == {
+        "passed": 1,
+        "denominator": 1,
+        "rate": 1.0,
+    }
+    # 负样本不设召回 gate → 分母为 0。
+    assert metrics["recall_per_task"]["t5_negative"] == {
+        "passed": 0,
+        "denominator": 0,
+        "rate": 0.0,
+    }
+
+
+def test_search_volume_reports_max_median_and_cumulative() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, verdict=_verdict(True, search_chars=100)),
+        _transcript("a", "t1_explicit", 2, verdict=_verdict(True, search_chars=300)),
+        _transcript("a", "t1_explicit", 3, verdict=_verdict(True, search_chars=200)),
+        _transcript("a", "t2_vocab", 1, verdict=_verdict(False, search_chars=50)),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["search_volume"]["a"] == {
+        "max": 300,
+        "median": 150.0,
+        "cumulative": 650,
+    }
+    assert metrics["search_volume"]["b"] == {
+        "max": 0,
+        "median": 0.0,
+        "cumulative": 0,
+    }
+
+
+def test_failure_kinds_ignore_passes_and_empty_kinds() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, verdict=_verdict(True, failure_kind="")),
+        _transcript(
+            "a", "t1_explicit", 2, verdict=_verdict(False, failure_kind="retrieval_miss")
+        ),
+        _transcript(
+            "a", "t2_vocab", 1, verdict=_verdict(False, failure_kind="retrieval_miss")
+        ),
+        _transcript("a", "t3_over", 1, verdict=_verdict(False, failure_kind="gave_up")),
+        _transcript(
+            "a", "t5_negative", 1, verdict=_verdict(False, failure_kind="negative_fail")
+        ),
+        _transcript(
+            "b", "t1_explicit", 1, verdict=_verdict(False, failure_kind="selection_error")
+        ),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["failure_kinds"]["a"] == {
+        "retrieval_miss": 2,
+        "gave_up": 1,
+        "negative_fail": 1,
+    }
+    assert metrics["failure_kinds"]["b"] == {"selection_error": 1}
+    assert metrics["failure_kinds"]["c"] == {}
+
+
+def test_selection_rate_on_recalled_uses_arm_a_recall_hits_only() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, verdict=_verdict(True, recall_hit=True)),
+        _transcript("a", "t1_explicit", 2, verdict=_verdict(False, recall_hit=True)),
+        _transcript("a", "t2_vocab", 1, verdict=_verdict(True, recall_hit=False)),
+        _transcript("a", "t3_over", 1, verdict=_verdict(True, recall_hit=True)),
+        _transcript("b", "t1_explicit", 1, verdict=_verdict(True, recall_hit=True)),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["selection_rate_on_recalled"] == {
+        "passed": 2,
+        "denominator": 3,
+        "rate": 2 / 3,
+    }
+
+
+def test_legacy_verdict_without_new_fields_is_not_evaluated_for_recall() -> None:
+    legacy = {"passed": True, "reason": "ok", "hallucinated": False}
+
+    metrics = derive_metrics(
+        [_transcript("a", "t1_explicit", 1, verdict=legacy)], TASKS
+    )
+
+    assert metrics["recall_rate"]["a"] == {
+        "passed": 0,
+        "denominator": 0,
+        "rate": 0.0,
+    }
+    assert metrics["recall_per_task"]["t1_explicit"]["denominator"] == 0
+    assert metrics["search_volume"]["a"] == {
+        "max": 0,
+        "median": 0.0,
+        "cumulative": 0,
+    }
+    assert metrics["failure_kinds"]["a"] == {}
+    assert metrics["selection_rate_on_recalled"] == {
+        "passed": 0,
+        "denominator": 0,
+        "rate": 0.0,
+    }
+
+
+def test_empty_transcripts_yield_zero_recall_and_volume() -> None:
+    metrics = derive_metrics([], TASKS)
+
+    assert metrics["recall_rate"] == {
+        "a": {"passed": 0, "denominator": 0, "rate": 0.0},
+        "c": {"passed": 0, "denominator": 0, "rate": 0.0},
+        "d": {"passed": 0, "denominator": 0, "rate": 0.0},
+    }
+    assert metrics["recall_per_task"]["t1_explicit"] == {
+        "passed": 0,
+        "denominator": 0,
+        "rate": 0.0,
+    }
+    assert metrics["search_volume"]["a"] == {
+        "max": 0,
+        "median": 0.0,
+        "cumulative": 0,
+    }
+    assert metrics["failure_kinds"] == {"a": {}, "b": {}, "c": {}, "d": {}}
+    assert metrics["selection_rate_on_recalled"] == {
+        "passed": 0,
+        "denominator": 0,
+        "rate": 0.0,
+    }
+
+
+def test_recall_denominator_ignores_unknown_task_ids() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, verdict=_verdict(True, recall_hit=True)),
+        _transcript("a", "t1_explicit", 2, verdict=_verdict(True, recall_hit=False)),
+        # 未知 task_id 不应进入召回分母（setdefault 会把它塞进 per_task）。
+        _transcript("a", "t_unknown", 1, verdict=_verdict(True, recall_hit=True)),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["recall_rate"]["a"] == {
+        "passed": 1,
+        "denominator": 2,
+        "rate": 0.5,
+    }
+    assert metrics["recall_per_task"]["t1_explicit"] == {
+        "passed": 1,
+        "denominator": 2,
+        "rate": 0.5,
+    }
+
+
+def test_unsearched_counts_proxy_arm_samples_with_zero_search_calls() -> None:
+    transcripts = [
+        _transcript(
+            "a", "t1_explicit", 1, verdict=_verdict(True, search_calls=0)
+        ),
+        _transcript(
+            "a", "t1_explicit", 2, verdict=_verdict(True, search_calls=2)
+        ),
+        _transcript(
+            "c", "t1_explicit", 1, verdict=_verdict(True, search_calls=0)
+        ),
+        _transcript("d", "t2_vocab", 1, verdict=_verdict(True, search_calls=1)),
+        # 直挂臂没有 search_mcp_tool，不参与「未搜索」统计。
+        _transcript("b", "t1_explicit", 1, verdict=_verdict(True, search_calls=0)),
+    ]
+
+    metrics = derive_metrics(transcripts, TASKS)
+
+    assert metrics["unsearched"] == {"a": 1, "c": 1, "d": 0}
+    assert derive_metrics([], TASKS)["unsearched"] == {"a": 0, "c": 0, "d": 0}
+

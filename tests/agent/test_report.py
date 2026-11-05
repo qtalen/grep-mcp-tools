@@ -9,22 +9,6 @@ from tests.agent.tasks import TASKS
 from tests.agent.transcript import Transcript, make_run_id
 
 
-def _verdict(
-    passed: bool,
-    hallucinated: bool = False,
-    reason: str = "ok",
-    strict_passed: bool = True,
-    extra_calls: tuple[str, ...] = (),
-) -> dict:
-    return {
-        "passed": passed,
-        "reason": reason,
-        "hallucinated": hallucinated,
-        "strict_passed": strict_passed,
-        "extra_calls": list(extra_calls),
-    }
-
-
 def _transcript(
     arm: str,
     task_id: str,
@@ -35,6 +19,10 @@ def _transcript(
     usages: list[dict] | None = None,
     strict_passed: bool = True,
     extra_calls: tuple[str, ...] = (),
+    recall_hit: bool | None = True,
+    search_chars: int = 0,
+    search_calls: int | None = None,
+    failure_kind: str = "",
 ) -> Transcript:
     return Transcript(
         run_id=make_run_id(arm, task_id, rep),
@@ -51,9 +39,39 @@ def _transcript(
             hallucinated,
             strict_passed=strict_passed,
             extra_calls=extra_calls,
+            recall_hit=recall_hit,
+            search_chars=search_chars,
+            search_calls=search_calls,
+            failure_kind=failure_kind,
         ),
         duration_s=0.1,
     )
+
+
+def _verdict(
+    passed: bool,
+    hallucinated: bool = False,
+    reason: str = "ok",
+    strict_passed: bool = True,
+    extra_calls: tuple[str, ...] = (),
+    recall_hit: bool | None = True,
+    search_chars: int = 0,
+    search_calls: int | None = None,
+    failure_kind: str = "",
+) -> dict:
+    verdict = {
+        "passed": passed,
+        "reason": reason,
+        "hallucinated": hallucinated,
+        "strict_passed": strict_passed,
+        "extra_calls": list(extra_calls),
+        "recall_hit": recall_hit,
+        "search_chars": search_chars,
+        "failure_kind": failure_kind,
+    }
+    if search_calls is not None:
+        verdict["search_calls"] = search_calls
+    return verdict
 
 
 def _search_first() -> list[dict]:
@@ -169,6 +187,7 @@ def test_criteria_pass_at_boundaries() -> None:
                 "tools_prompt_tokens": 1000,
                 "tools_chars": 40000,
             },
+            "full_index_chars": 40000,
         },
     )
 
@@ -326,6 +345,7 @@ def test_render_markdown_with_resident_reports_reduction() -> None:
                 "tools_prompt_tokens": 1000,
                 "tools_chars": 4321,
             },
+            "full_index_chars": 4321,
         },
     )
 
@@ -392,12 +412,14 @@ def test_complete_resident_marks_criteria_complete() -> None:
         TASKS,
         resident={
             "a": {"tools_prompt_tokens": 100},
-            "b": {"tools_prompt_tokens": 1000},
+            "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+            "full_index_chars": 40000,
         },
     )
 
     criteria = report["criteria"]
     assert criteria["resident_reduction"]["passed"] is True
+    assert criteria["volume"]["passed"] is True
     assert criteria["complete"] is True
     assert criteria["all_passed"] is True
 
@@ -406,3 +428,301 @@ def test_render_markdown_shows_na_for_untested_criterion() -> None:
     markdown = render_markdown(build_report(_sample_transcripts(), TASKS))
 
     assert "未测（n/a）" in markdown
+
+
+# ---------- M2 四条判据：召回与体积 ----------
+
+
+def _with_recall_and_volume_transcripts() -> list[Transcript]:
+    return [
+        _transcript("a", "t1_explicit", 1, recall_hit=True, search_chars=120),
+        _transcript("a", "t1_explicit", 2, recall_hit=False, search_chars=80),
+        _transcript("b", "t1_explicit", 1),
+        _transcript("b", "t1_explicit", 2),
+    ]
+
+
+def test_m2_has_four_gates_including_recall_and_volume() -> None:
+    report = build_report(
+        _with_recall_and_volume_transcripts(),
+        TASKS,
+        resident={
+            "a": {"tools_prompt_tokens": 100},
+            "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+            "full_index_chars": 5000,
+        },
+    )
+
+    criteria = report["criteria"]
+    assert set(criteria) == {
+        "proxy_vs_direct",
+        "self_discovery",
+        "resident_reduction",
+        "recall",
+        "volume",
+        "all_passed",
+        "complete",
+    }
+    assert criteria["recall"] == {
+        "rate": 0.5,
+        "threshold": 0.8,
+        "passed": False,
+    }
+    assert criteria["volume"] == {
+        "max_search_chars": 120,
+        "full_index_chars": 5000,
+        "fallback": False,
+        "passed": True,
+    }
+
+
+def test_recall_criterion_passes_at_threshold_boundary() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", rep, recall_hit=rep <= 4)
+        for rep in range(1, 6)
+    ]
+
+    report = build_report(transcripts, TASKS)
+
+    assert report["criteria"]["recall"] == {
+        "rate": 0.8,
+        "threshold": 0.8,
+        "passed": True,
+    }
+
+
+def test_volume_gate_fails_when_search_batch_reaches_full_index() -> None:
+    report = build_report(
+        [_transcript("a", "t1_explicit", 1, search_chars=5000)],
+        TASKS,
+        resident={"full_index_chars": 5000},
+    )
+
+    assert report["criteria"]["volume"]["passed"] is False
+    assert report["criteria"]["volume"]["max_search_chars"] == 5000
+
+
+def test_full_index_chars_priority_explicit_then_resident_then_fallback() -> None:
+    resident = {
+        "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+        "full_index_chars": 5000,
+    }
+
+    explicit = build_report(
+        _sample_transcripts(), TASKS, resident=resident, full_index_chars=8000
+    )
+    assert explicit["criteria"]["volume"]["full_index_chars"] == 8000
+    assert explicit["criteria"]["volume"]["fallback"] is False
+
+    persisted = build_report(_sample_transcripts(), TASKS, resident=resident)
+    assert persisted["criteria"]["volume"]["full_index_chars"] == 5000
+    assert persisted["criteria"]["volume"]["fallback"] is False
+
+    fallback_resident = {"b": {"tools_prompt_tokens": 1000, "tools_chars": 40000}}
+    fallback = build_report(
+        _sample_transcripts(), TASKS, resident=fallback_resident
+    )
+    assert fallback["criteria"]["volume"]["full_index_chars"] == 40000
+    assert fallback["criteria"]["volume"]["fallback"] is True
+
+
+def test_volume_is_not_evaluable_without_full_index_chars() -> None:
+    report = build_report(_sample_transcripts(), TASKS)
+
+    volume = report["criteria"]["volume"]
+    assert volume["full_index_chars"] is None
+    assert volume["fallback"] is False
+    assert volume["passed"] is None
+    assert report["criteria"]["complete"] is False
+
+
+def test_report_exposes_recall_volume_and_attribution_sections() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, recall_hit=True, search_chars=100),
+        _transcript(
+            "a", "t1_explicit", 2, recall_hit=False, failure_kind="retrieval_miss"
+        ),
+        _transcript(
+            "a", "t2_vocab", 1, passed=False, recall_hit=True,
+            failure_kind="selection_error",
+        ),
+        _transcript(
+            "a", "t5_negative", 1, passed=False, recall_hit=None,
+            failure_kind="negative_fail",
+        ),
+    ]
+
+    report = build_report(transcripts, TASKS)
+
+    assert report["recall"]["a"] == {
+        "passed": 2,
+        "denominator": 3,
+        "rate": 2 / 3,
+    }
+    assert report["recall_per_task"]["t1_explicit"] == {
+        "passed": 1,
+        "denominator": 2,
+        "rate": 0.5,
+    }
+    assert report["search_volume"]["a"] == {
+        "max": 100,
+        "median": 0.0,
+        "cumulative": 100,
+    }
+    assert report["search_chars_per_task"]["t1_explicit"] == 100
+    assert report["failure_kinds"]["a"] == {
+        "retrieval_miss": 1,
+        "selection_error": 1,
+        "negative_fail": 1,
+    }
+    assert report["selection_rate_on_recalled"] == {
+        "passed": 1,
+        "denominator": 2,
+        "rate": 0.5,
+    }
+    # 仅报告，不进入 M2 gate。
+    assert "selection_rate_on_recalled" not in report["criteria"]
+
+
+def test_render_markdown_has_recall_columns_and_four_gates() -> None:
+    report = build_report(
+        _with_recall_and_volume_transcripts(),
+        TASKS,
+        resident={
+            "a": {"tools_prompt_tokens": 100},
+            "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+            "full_index_chars": 5000,
+        },
+    )
+
+    markdown = render_markdown(report)
+
+    assert "召回（a）" in markdown
+    assert "最大搜索 chars（a）" in markdown
+    assert "召回率 ≥ 80%" in markdown
+    assert "单次搜索批次 < 全量" in markdown
+    assert "归因分布" in markdown
+    assert "retrieval_miss" in markdown
+    assert "task_invalid" in markdown
+    # t2 的任务特定完成条件在报告里可见。
+    assert "t2_vocab 最终回答须包含 ['400']" in markdown
+    # 旧的三条判据文案不得残留。
+    assert "三条判据" not in markdown
+
+
+def test_render_markdown_keeps_d29_and_strict_comparison() -> None:
+    markdown = render_markdown(
+        build_report(
+            _sample_transcripts(),
+            TASKS,
+            resident={
+                "a": {"tools_prompt_tokens": 100},
+                "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+            },
+        )
+    )
+
+    assert "D-29" in markdown
+    assert "严格口径" in markdown
+    assert "仅对照" in markdown
+    assert "额外工具名计数（去重）" in markdown
+    assert "召回成功样本上的选择通过率" in markdown
+
+
+def test_render_markdown_marks_volume_fallback() -> None:
+    report = build_report(
+        _sample_transcripts(),
+        TASKS,
+        resident={"b": {"tools_prompt_tokens": 1000, "tools_chars": 40000}},
+    )
+
+    markdown = render_markdown(report)
+
+    assert "口径回退" in markdown
+
+
+# ---------- 体积基准：无效持久化值与回退不参与 gate ----------
+
+
+def test_volume_ignores_non_positive_persisted_value() -> None:
+    fallback = build_report(
+        _sample_transcripts(),
+        TASKS,
+        resident={
+            "full_index_chars": 0,
+            "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+        },
+    )
+    volume = fallback["criteria"]["volume"]
+    # 0 视为无效，继续走 b 臂回退，但回退值不参与 gate。
+    assert volume["full_index_chars"] == 40000
+    assert volume["fallback"] is True
+    assert volume["passed"] is None
+    assert fallback["criteria"]["complete"] is False
+
+    unavailable = build_report(
+        _sample_transcripts(), TASKS, resident={"full_index_chars": 0}
+    )
+    assert unavailable["criteria"]["volume"]["full_index_chars"] is None
+    assert unavailable["criteria"]["volume"]["passed"] is None
+
+
+def test_volume_fallback_is_never_gated() -> None:
+    report = build_report(
+        _sample_transcripts(),
+        TASKS,
+        resident={"b": {"tools_prompt_tokens": 1000, "tools_chars": 40000}},
+    )
+
+    volume = report["criteria"]["volume"]
+    assert volume["full_index_chars"] == 40000
+    assert volume["fallback"] is True
+    assert volume["passed"] is None
+    assert report["criteria"]["complete"] is False
+
+
+def test_explicit_full_index_chars_overrides_invalid_persisted_value() -> None:
+    report = build_report(
+        _sample_transcripts(),
+        TASKS,
+        resident={
+            "full_index_chars": 0,
+            "b": {"tools_prompt_tokens": 1000, "tools_chars": 40000},
+        },
+        full_index_chars=8000,
+    )
+
+    volume = report["criteria"]["volume"]
+    assert volume["full_index_chars"] == 8000
+    assert volume["fallback"] is False
+    assert volume["passed"] is True
+
+
+# ---------- 归因表：未搜索计数 ----------
+
+
+def test_report_exposes_unsearched_counts() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, search_chars=100, search_calls=1),
+        _transcript("b", "t1_explicit", 1),
+        _transcript("c", "t1_explicit", 1, search_calls=0),
+        _transcript("d", "t2_vocab", 1, search_chars=50, search_calls=1),
+        _transcript("d", "t2_vocab", 2, search_calls=0),
+    ]
+
+    report = build_report(transcripts, TASKS)
+
+    assert report["unsearched"] == {"a": 0, "c": 1, "d": 1}
+
+
+def test_render_markdown_reports_unsearched_per_arm() -> None:
+    transcripts = [
+        _transcript("a", "t1_explicit", 1, search_calls=0),
+        _transcript("c", "t1_explicit", 1, search_calls=0),
+        _transcript("d", "t1_explicit", 1, search_chars=10, search_calls=1),
+    ]
+
+    markdown = render_markdown(build_report(transcripts, TASKS))
+
+    assert "未搜索（search_calls=0）：a 1 / b — / c 1 / d 0" in markdown
+

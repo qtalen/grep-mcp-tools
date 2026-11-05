@@ -100,6 +100,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--report-only", action="store_true", help="只聚合已有 transcript 出报告"
     )
     parser.add_argument(
+        "--force",
+        action="store_true",
+        help="忽略断点续跑，强制重跑当前选集",
+    )
+    parser.add_argument(
         "--transcripts-dir",
         default=str(DEFAULT_TRANSCRIPTS_DIR),
         help="transcript 目录，默认 tests/agent/transcripts",
@@ -297,6 +302,12 @@ def _record_failure(
             "hallucinated": False,
             "strict_passed": False,
             "extra_calls": [],
+            "recall_hit": (
+                False if arm in {"a", "c", "d"} and not task.negative else None
+            ),
+            "search_chars": 0,
+            "search_calls": 0,
+            "failure_kind": "gave_up",
         },
         duration_s=duration_s,
     )
@@ -353,6 +364,26 @@ async def run_experiment(
                 resident = {
                     arm: measure_resident(chat, tool_lists[arm]) for arm in args.arms
                 }
+                # 体积基准：索引目录只活在本 `with` 块内，先持久化再落盘 resident。
+                # 无索引文件（如只跑 `--arms b`）时不能写 0：保留旧的有效值，
+                # 没有旧值时写 None（报告按不可判定处理）。
+                index_dir = Path(temp_dir) / "tools_index"
+                index_files = list(index_dir.glob("*.jsonl"))
+                if index_files:
+                    resident["full_index_chars"] = sum(
+                        len(line)
+                        for path in index_files
+                        for line in path.read_text(encoding="utf-8").splitlines()
+                    )
+                else:
+                    previous = _load_resident(out_dir) or {}
+                    previous_value = previous.get("full_index_chars")
+                    resident["full_index_chars"] = (
+                        int(previous_value)
+                        if isinstance(previous_value, (int, float))
+                        and previous_value > 0
+                        else None
+                    )
                 _save_resident(resident, out_dir)
 
                 for arm in args.arms:
@@ -361,7 +392,9 @@ async def run_experiment(
                     for task in tasks:
                         for rep in range(1, args.reps + 1):
                             path = out_dir / f"{make_run_id(arm, task.id, rep)}.json"
-                            if is_run_complete(path):
+                            if is_run_complete(path) and not getattr(
+                                args, "force", False
+                            ):
                                 continue
                             started = time.monotonic()
                             try:

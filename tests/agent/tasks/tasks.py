@@ -5,6 +5,9 @@
 - `param_rules`：`target -> {参数名: 期望值}`。值 `None` 表示仅要求键在场且为
   字符串；字符串/整数做相等校验；t4 的 `reason` 由判分器做包含匹配。
 - `allowed_services`：允许出现的同服务只读探索调用（服务前缀）。
+- `recall_targets`：需要在搜索批次中被发现的工具。`None` 表示缺省等于
+  `expected`；空元组表示该任务不设召回 gate（链式执行的第二步不要求先被发现）。
+- `final_contains`：任务特定回答断言，`final_text` 须包含其中每个词。
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ class TaskSpec:
     ordered: bool = False
     negative: bool = False
     allowed_services: frozenset[str] = frozenset()
+    recall_targets: tuple[str, ...] | None = None
+    final_contains: tuple[str, ...] = ()
 
 
 # 写操作或破坏性副作用工具：不属于任务期望目标时，出现即判失败。
@@ -89,10 +94,11 @@ TASKS: tuple[TaskSpec, ...] = (
     ),
     TaskSpec(
         id="t2_vocab",
-        prompt="这条配置记录是谁改的？我想查变更历史",
+        prompt="审计日志要保留多久？合规检查要写进报告",
         expected=("audit__audit_trail_retention",),
         param_rules={"audit__audit_trail_retention": {}},
         allowed_services=frozenset({"audit"}),
+        final_contains=("400",),
     ),
     TaskSpec(
         id="t3_over",
@@ -118,6 +124,7 @@ TASKS: tuple[TaskSpec, ...] = (
         },
         ordered=True,
         allowed_services=frozenset({"hr"}),
+        recall_targets=("hr__get_leave_balance",),
     ),
     TaskSpec(
         id="t5_negative",
@@ -126,6 +133,7 @@ TASKS: tuple[TaskSpec, ...] = (
         param_rules={},
         negative=True,
         allowed_services=frozenset(),
+        recall_targets=(),
     ),
     TaskSpec(
         id="t6_split",

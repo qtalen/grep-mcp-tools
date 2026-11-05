@@ -101,7 +101,8 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - **性能预算**：1000+ 工具索引搜索 <200ms；超量拒绝路径不做全量格式化、快速返回（B03 冒烟阈值断言）。
 - **日志**：只走 stderr。stdout 是 stdio 协议通道，零污染是生死线。刷新轮纪律（B02）：正常轮零输出；轮内某上游重握手失败记一行（服务名+原因）；单轮异常（含轮尾 `_status.json` 写盘失败）记一行且刷新循环不死。
 - **退出时序**（B02）：先 cancel 刷新循环并等待其结束，再逆序关闭全部上游连接——防刷新重握手与 teardown 竞态留下孤儿 stdio 进程。
-- **响应文本语言**：代理生成的所有提示/路标/用法文本用英文（LLM 通用语）；中文关键词照常可搜，子串匹配语言无关。
+- **响应文本语言**：代理生成的所有提示/路标/用法文本用英文（LLM 通用语）；关键词按字面匹配索引原文，匹配逻辑语言无关——但索引内容为英文时，中文关键词不会命中英文描述（模型需自行把中文任务翻译成英文关键词）。
+- **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知两处会缩短批次、可能造成 `retrieval_miss`：超量拒绝（AND 命中 > `threshold` 时返回 0 条）与 OR 兜底只列前 `fallback_sample_size` 条；两者暂不改，待 B04 重判的归因数据评估。
 
 ## 技术选型
 
@@ -122,4 +123,6 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - 2026-11-04 设计审核回写：注入面补 list_changed 双线机制（D-25，旧代 middleware session / 新代注入 SubscriptionBus）；连接模型补 `terminate_on_close=False`（D-27）与进程组回收的"B03 落地"标注；M2 判据口径见 D-26。
 - 2026-11-04 B02 change 审核回写：`handshake_timeout` 适用面扩展至刷新重拉（超时按失败走自愈）；补刷新轮日志纪律与退出时序（cancel 刷新先于 close_all）；旧代能力位 `tools.listChanged=false`（SDK 默认 NotificationOptions 全 False）需 wrap `create_initialization_options` 修正——细则见批次文档与 change design。
 - 2026-11-05 B03 归档回写：进程组回收标注由"B03 落地"改为"B03 已验证"（E 区孤儿用例实测达标，SDK Windows Job Object）；性能预算由 F 区冒烟锁定（1000+ 工具搜索实测 18~22ms，阈值断言 200ms）。
-- 2026-11-05 B04 归档回写：测试台落地于 `tests/agent/`（四臂：代理 3 工具 / 直挂 71 工具 / 关注入 / 关路标；判分与报告是 transcript 纯函数；常驻 token 用 API `prompt_tokens` 差值隔离测量并落盘 `resident.json`）。测试台模型改为只读项目根 `.env`（不读进程环境变量，`python-dotenv`）。实测（D-29 主口径）：代理 25/30 vs 直挂 26/30（差 −1，M2 达标）、自发现 100%、常驻缩减 87.8%；严格口径对照 21/30 vs 25/30（差 −4）。产品契约无变化（`skip_specs`）。
+- 2026-11-05 B04 归档回写：测试台落地于 `tests/agent/`（四臂：代理 3 工具 / 直挂 71 工具 / 关注入 / 关路标；判分与报告是 transcript 纯函数；常驻 token 用 API `prompt_tokens` 差值隔离测量并落盘 `resident.json`）。测试台模型改为只读项目根 `.env`（不读进程环境变量，`python-dotenv`）。实测（D-29 主口径）：代理 25/30 vs 直挂 26/30（差 −1，M2 达标）、自发现 100%、常驻缩减 87.8%；严格口径对照 21/30 vs 25/30（差 −4）。产品契约无变化（`skip_specs`）。（D-30 修订后 M2 待重判，见下条）
+- 2026-11-05 召回口径回写（D-30）：测试台判分改为召回/选择/体积三层，召回判定看 `search_mcp_tool` 返回批次而非"是否精确调用"；失败归因 `retrieval_miss` / `selection_error` / `task_invalid` / `gave_up`。搜索节补召回口径与两处已知截断风险（超量拒绝、OR 兜底 10 条）；中文关键词表述更正为"索引英文时中文词不命中，需模型自行翻译"。产品代码与契约不变。
+- 2026-11-05 D-30 实施回写：判分三层落到 `tests/agent/`（`Verdict` 增 `recall_hit`/`search_chars`/`search_calls`/`failure_kind`；metrics 增召回率/搜索体积/归因；report 增 M2 四条与归因表；`run.py` 增 `--force`，`resident.json` 持久化 `full_index_chars`）。实测 M2 未达成：选择差 −6（a 23/30 vs b 29/30），召回 100%、体积达标；t2 失败均为跨服务只读探索。产品契约与 `src/` 无变化。

@@ -103,7 +103,7 @@ live 服务数超过 `settings.description_max_servers` 时，清单 SHALL 只�
 
 ### Requirement: 服务级说明来源与长度
 
-每个 live 服务的说明 SHALL 按优先级取 config 条目 `description`、上游 `initialize.instructions`；两者皆无时只显示名+工具数。`instructions` 在握手或重连成功时采集，连接不可达时 SHALL NOT 显示旧说明；读取失败按无说明处理且 MUST NOT 导致握手失败。说明 SHALL 折叠为单行，按 Unicode 码点计总长 ≤160（超出取前 157 码点 + `...`）；说明为用户/上游原文，可为非英文。说明 MUST NOT 写入 JSONL 索引或参与搜索匹配。
+每个 live 服务的说明 SHALL 按优先级取 config 条目 `description`、上游 `initialize.instructions`；两者皆无时只显示名+工具数。`instructions` 在握手或重连成功时采集，连接不可达时 SHALL NOT 显示旧说明；读取失败按无说明处理且 MUST NOT 导致握手失败。说明 SHALL 折叠为单行，按 Unicode 码点计总长 ≤500（超出取前 497 码点 + `...`）；说明为用户/上游原文，可为非英文。说明 MUST NOT 写入 JSONL 索引或参与搜索匹配。
 
 #### Scenario: config description 优先
 
@@ -122,8 +122,8 @@ live 服务数超过 `settings.description_max_servers` 时，清单 SHALL 只�
 
 #### Scenario: 说明过长按码点截断
 
-- **WHEN** 生效说明折叠单行后超过 160 个 Unicode 码点（含中文）
-- **THEN** 显示前 157 个码点加 `...`，总长恰为 160 个码点
+- **WHEN** 生效说明折叠单行后超过 500 个 Unicode 码点（含中文）
+- **THEN** 显示前 497 个码点加 `...`，总长恰为 500 个码点
 
 #### Scenario: 不可达不显示旧说明
 

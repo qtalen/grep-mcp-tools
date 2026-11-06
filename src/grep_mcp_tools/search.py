@@ -53,11 +53,11 @@ class LiveServer:
     description: str | None = None
 
 
-SERVICE_DESCRIPTION_MAX_CHARS = 160
+SERVICE_DESCRIPTION_MAX_CHARS = 500
 
 
 def _service_description_text(text: str | None) -> str | None:
-    """服务级说明归一化：折叠单行、空值归 None、按码点截断到总长 160。
+    """服务级说明归一化：折叠单行、空值归 None、按码点截断到总长 500。
 
     渲染与签名必须共用本函数——签名是 description 文本的决定因素。
     """

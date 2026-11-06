@@ -125,13 +125,13 @@ def test_description_config_beats_upstream_instructions(
 def test_description_truncates_long_config_blurb(
     launch: Callable[..., "Variant"],
 ) -> None:
-    """config description 超过 160 码点：前 157 + ...（含中文）。"""
+    """config description 超过 500 码点：前 497 + ...（含中文）。"""
     variant = launch(
         {
             "hr": {
                 "command": sys.executable,
                 "args": [str(DEMO_DIR / "hr.py")],
-                "description": "中" * 200,
+                "description": "中" * 600,
             }
         },
         settings={"handshake_timeout": 10, "refresh_interval": 600},
@@ -139,7 +139,8 @@ def test_description_truncates_long_config_blurb(
     assert variant.session is not None
     description = _search_description(variant.session)
 
-    assert f"- hr (8 tools): {'中' * 157}..." in description
+    assert f"- hr (8 tools): {'中' * 497}..." in description
+    assert "中" * 498 not in description
 
 
 def test_description_is_not_searchable(std: "StdStack") -> None:

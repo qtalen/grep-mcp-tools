@@ -26,7 +26,7 @@ Connected services:
 
 - 写了 `description` 的服务显示 config 文案；没写的服务用上游 `initialize` 返回的 `instructions` 兜底；两者都没有时只显示名字与工具数。
 - config 文案优先于上游 `instructions`。
-- 说明折叠成单行，按 Unicode 码点计总长 ≤160；超出时取前 157 码点 + `...`（含省略号总长 160）。
+- 说明折叠成单行，按 Unicode 码点计总长 ≤500；超出时取前 497 码点 + `...`（含省略号总长 500）。
 - 服务数超上限时 header 降级为 `Connected services (of M):`，条目仍为多行 bullet；死者计数后缀、空配置/全挂文案、签名变化才重注册并通知的既有行为全部不变。
 
 ```
@@ -42,7 +42,7 @@ Cherry Studio 复测画面：挂载真实上游后，`search_mcp_tool` 的 descr
 确定性验收：
 
 - `uv run pytest` 全绿。
-- 单测覆盖：config 字段解析与类型 fail-fast、多行渲染、config 优先于 instructions、instructions 读取失败 fail-soft、160 码点截断边界（159/160/161/中文）、签名含说明文本、静态文案无夹具词。
+- 单测覆盖：config 字段解析与类型 fail-fast、多行渲染、config 优先于 instructions、instructions 读取失败 fail-soft、500 码点截断边界（499/500/501/中文/第 497 码点为空格；归档后更正口径，当批按 160 验收，新边界用例随更正 change 补齐）、签名含说明文本、静态文案无夹具词。
 - 更新既有断言：`tests/unit/test_search_description.py` 的单行逗号列表断言、`tests/e2e/test_b_search.py` 的 `(e.g. "hr leave")` 断言随文案改造同步更新。
 - E2E D 区新增黑盒用例：config 说明注入、instructions 兜底、config 优先、截断。给共享 fixture `hr.py` 的 `MCPServer(...)` 补 `instructions=`（不新增工具、不改工具数断言），使兜底用例可复用既有共享变体；config 优先/截断用例按需新建小变体，净增进程数受控。
 
@@ -51,7 +51,7 @@ Cherry Studio 复测画面：挂载真实上游后，`search_mcp_tool` 的 descr
 - 不把服务说明写入 JSONL 索引，也不让它进入搜索匹配域（服务级词会命中该服务全部工具，容易触发超量拒绝）。
 - 服务说明只进 `search_mcp_tool` 的 description（被动信道）；搜索结果里的 `Available services:` 路标仍只有名+工具数。
 - 不做 config 热加载：`description` 修改需重启进程；`instructions` 随重连刷新。
-- 不新增 settings 键；160 字符是渲染常量，不做配置项。
+- 不新增 settings 键；500 字符是渲染常量，不做配置项。
 - 不改三工具签名、不改 `_status.json` 字段、不改 stdout。
 - 不保证 `instructions` 存在：大多数上游不提供，缺失时退回“名+工具数”。
 - 说明是用户/上游内容，可为非英文；代理生成的包裹文案仍用英文（D-18）。
@@ -61,7 +61,7 @@ Cherry Studio 复测画面：挂载真实上游后，`search_mcp_tool` 的 descr
 - **config**：`ServerEntry` 新增可选 `description: str | None`；非字符串 fail-fast；解析时去首尾空白、空串归 None，内部空白与换行在渲染时折叠。仍是 Claude Code `mcpServers` 的超集，不写该字段行为完全不变。
 - **instructions 采集**：`UpstreamConnection` 新增 `instructions` 字段；握手成功（含刷新同回合自愈重连）后读取 `Client.instructions`，失败或缺失记 None（说明读取失败绝不影响握手）；`stop()` / 不可达态清空，防止 listing 显示旧说明。
 - **生效优先级**：`ProxyServer` 合成 live 服务清单时取 `config.servers[name].description or connection.instructions or None`；config 文案优先。
-- **渲染**：`LiveServer` 新增 `description`；服务清单从单行逗号列表改为多行 bullet（`Connected services:` 后每行 `- 名 (N tools): 说明`）。说明在进入清单前折叠单行并按码点截断（总长 ≤160：超出取前 157 码点 + `...`）；无说明时该行只到 `(N tools)`。
+- **渲染**：`LiveServer` 新增 `description`；服务清单从单行逗号列表改为多行 bullet（`Connected services:` 后每行 `- 名 (N tools): 说明`）。说明在进入清单前折叠单行并按码点截断（总长 ≤500：超出取前 497 码点 + `...`）；无说明时该行只到 `(N tools)`。
 - **签名**：`roster_signature` 纳入最终说明文本；说明变化（如重连后 instructions 变化）按既有路径重注册并尽力通知。
 - **静态文案去夹具化**：`SEARCH_TRIGGER_TEXT` 删除 `records, HR, operations, deployments, tickets, audits, reports...` 与 `["hr", "leave"]`；`search.py` 的超量收窄提示、双零路标提示、空关键词 Usage 删除 `hr leave` / `leave, hr` 示例，改为引用“已连接服务名 / Connected services”。
 - **优先级来源**：说明只用于被动信道；搜索结果里的 `Available services:` 路标维持名+工具数（避免服务级词扩散为搜索命中）。
@@ -82,3 +82,4 @@ Cherry Studio 复测画面：挂载真实上游后，`search_mcp_tool` 的 descr
 - 2026-11-06 实施（TDD）：新增 `ServerEntry.description`、`UpstreamConnection.instructions`、`LiveServer.description` 与 `_service_description_text`；`ProxyServer._live_servers()` 合成 config → instructions 优先级；服务清单改多行 bullet；签名含最终说明；触发文案与三处搜索提示去夹具化；`hr.py` 共享 fixture 补 `instructions=`。测试：新增 `test_instructions.py`、`test_copy_no_fixtures.py`、E2E D 区 4 例；unit 243 过 / 1 既有失败，e2e 82 例 `-n 4` 115.1s，全量 553 过 / 1 既有失败。
 - 2026-11-06 代码审核修订：`render_search_description` docstring 改为多行 bullet；`_read_instructions` 不再重复折叠（保留原文，归一化统一由 search 层共享函数完成）。无第一层问题。
 - 2026-11-06 归档：change 归档、主 specs 同步；`openspec validate --specs --strict` 8/8。已知遗留：工作区 `config.example.json` 的 `fallback_sample_size` 仍为 30（契约默认 10），已入开放项总账待用户裁决。
+- 2026-11-06 归档后更正（用户裁定）：160 字符写不下完整服务能力说明，上限放宽到 500 码点（超出取前 497 + `...`）；已随 change `b07-description-500` 归档同步 D-13/D-33、架构注入面、愿景 token 账（最坏 +7.5k 字符）与主 spec `tool-description`；代码/测试边界已重写（499/500/501、中文 501、第 497 位空格；E2E 600 码点输入），e2e 82 例 `-n 4` 133.7s。

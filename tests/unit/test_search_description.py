@@ -69,22 +69,22 @@ def _rendered_blurb(description: str) -> str:
 
 
 def test_description_length_boundaries() -> None:
-    assert _rendered_blurb("x" * 159) == "x" * 159
-    assert _rendered_blurb("x" * 160) == "x" * 160
-    assert _rendered_blurb("x" * 161) == "x" * 157 + "..."
+    assert _rendered_blurb("x" * 499) == "x" * 499
+    assert _rendered_blurb("x" * 500) == "x" * 500
+    assert _rendered_blurb("x" * 501) == "x" * 497 + "..."
 
 
 def test_description_clipped_by_code_point_for_chinese() -> None:
-    rendered = _rendered_blurb("中" * 161)
-    assert rendered == "中" * 157 + "..."
-    assert len(rendered) == 160
+    rendered = _rendered_blurb("中" * 501)
+    assert rendered == "中" * 497 + "..."
+    assert len(rendered) == 500
 
 
-def test_description_clip_keeps_space_at_157th_code_point() -> None:
-    description = "a" * 156 + " " + "b" * 10
+def test_description_clip_keeps_space_at_497th_code_point() -> None:
+    description = "a" * 496 + " " + "b" * 10
     rendered = _rendered_blurb(description)
-    assert rendered == "a" * 156 + " ..."
-    assert len(rendered) == 160
+    assert rendered == "a" * 496 + " ..."
+    assert len(rendered) == 500
 
 
 def test_unavailable_count_suffix_and_pointer() -> None:

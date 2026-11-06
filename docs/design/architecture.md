@@ -60,7 +60,7 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
   静态触发文案(何时该搜; 领域中立, 不写死示例服务/领域) + 服务清单
   (每行一个服务: 名+工具数, 可选服务级说明; 说明取 config 条目
   description, 缺省用上游 initialize.instructions, 折叠单行并按码点
-  截断为总长 ≤160 (超出取前 157 码点 + "...")——说明是用户/上游内容,
+  截断为总长 ≤500 (超出取前 497 码点 + "...")——说明是用户/上游内容,
   可为非英文; 超上限按服务名字典序取前 N
   并加 "(of M)" 后缀——选取定死, 防跨重启抖动触发假 list_changed;
   死服务不计入清单, 有死者加 (k unavailable) 计数后缀);
@@ -142,3 +142,4 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - 2026-11-06 B06 归档回写：调用日志落地（`calllog.py` + `--call-log`；session 覆盖 initialize/server-discover；search/status 全文、invoke 4000、args 8000；contextvar 源头标注 error_kind）。主 specs 新增 `call-log` capability；e2e 78 例复跑 115.9s、新增单测 33 例全绿（全量 516 过 / 1 失败为工作区未提交的 `config.example.json` 改动，与本批无关）。
 - 2026-11-06 B07 落盘：注入面补服务级说明（config `description` 优先 / 上游 `instructions` 兜底，折叠单行、按码点截 160，签名含说明文本）；config 格式补可选 `description`；响应文本语言补"服务说明为用户/上游原文、可为非英文"；读路径收窄提示示例去夹具化（D-13/D-33）。
 - 2026-11-06 B07 归档回写：服务清单落地为多行 bullet（`- 名 (N tools): 说明`）；`ServerEntry.description` + `UpstreamConnection.instructions`（握手采集、停止/不可达清空、读失败 fail-soft）；`ProxyServer._live_servers()` config 优先；160 码点截断与签名共源；说明不入索引/搜索匹配域、不显示在 `Available services:` 路标。主 specs 同步 `tool-description` / `upstream-config`；e2e 82 例 `-n 4` 115.1s、全量 553 过 / 1 既有 `config.example` fallback 失败（已入开放项）。
+- 2026-11-06 B07 归档后更正（D-33）：服务级说明上限由 160 改为 500 码点（超出取前 497 + `...`）；已随 change `b07-description-500` 归档同步注入面契约、愿景 token 账与主 spec `tool-description`；e2e 82 例 `-n 4` 133.7s、全量单测 243 过 / 1 既有失败。

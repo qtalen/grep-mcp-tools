@@ -19,6 +19,7 @@
 | [B03 E2E 全矩阵](batches/B03-e2e-matrix.md) | 六区 75 例确定性自动化 | 地基批 | ✅ 已归档 2026-11-05 | B02 |
 | [B04 agent 测试台](batches/B04-agent-harness.md) | 真 LLM 量化效果：A/B 基线 + 消融 | 地基批 | ✅ 已归档 2026-11-05 | B03 |
 | [B06 调用日志](batches/B06-call-log.md) | 真实客户端（Cherry Studio）调用观测：argv 开关 + JSONL 调用记录 | 地基批 | ✅ 已归档 2026-11-06 | B02（行为面） |
+| [B07 服务级说明注入](batches/B07-service-description.md) | config/上游说明里的服务能力摘要注入 `search_mcp_tool` description | 功能批 | ✅ 已归档 2026-11-06 | B02（注入面） |
 | [B05 发布](batches/B05-release-pypi.md) | PyPI 公共包 0.1.0 | 功能批 | ⬜ 未开工 | B03（B04 结果可引述） |
 
 ## 开放项与遗留总账（已立项想法 + 待修遗留）
@@ -40,6 +41,7 @@
 | B01 遗留：startup summary 把 live 0 工具计作 indexed | 期望文案改为 `x/y upstreams connected`（握手成功即 connected，0 工具上游也计入）；B03 A 区加断言 | ✅ B03 落地（2026-11-05；`health.startup_summary` + A 区断言） |
 | B01 遗留：`terminate_on_close` 对不可达 HTTP 上游可能多等 30s | 已裁决 D-27：`terminate_on_close=False`（不发 DELETE）；B03 生命周期用例断言退出耗时 | ✅ 裁决 D-27（B03 落地） |
 | 同一 JSON 文件内字面重复键无法检测 | `json.loads` 后写覆盖语义（stdlib 限制）；大小写不敏感重名已 fail-fast 拦截 | 💤 接受现状 |
+| config.example.json fallback 与契约默认不一致 | 工作区未提交改动把 `fallback_sample_size` 改为 30，契约默认 10，`test_config_example_covers_all_settings_keys` 失败；B07 未回退用户改动 | 💤 待用户裁决（回退 30 或改契约默认） |
 
 ## 记录
 
@@ -58,3 +60,5 @@
 - 2026-11-05 `b04-recall-judging` 归档（`openspec/changes/archive/2026-11-05-b04-recall-judging/`，`skip_specs`，主 specs 无变化）；代码审核发现的 3 个边界 bug（体积回退仍参与 gate、部分重跑写 0 覆盖基准、异常兜底 verdict 缺新字段）已修复，221 tests 绿。
 - 2026-11-06 B06 落盘：登记调用日志批次（地基批）并排到 B05 之前（用户 Cherry Studio 真实客户端测试需要提前）；当前批次指针推进至 B06；新裁决 D-31（开关挂 argv）/D-32（记录格式）；开放项补 B06 观测盲区，跨服务只读探索判分补真实客户端证据来源。
 - 2026-11-06 B06 归档：登记行翻 ✅ 压索引；当前批次指针推进至 B05；主 specs 新增 `call-log` capability（9 requirements）。实施：`--call-log` 默认关、JSONL 三 kind、error_kind 九值源头标注（contextvar）、search/status 全文 + invoke 截 4000 + args 截 8000、startup 只记 config 路径、启动 fail-fast/运行 fail-soft；session 覆盖 initialize 与 server/discover。验证：新增单测 33 例、e2e G 区 3 例；`uv run pytest tests/e2e -n 4` 复跑 78 例 115.9s（≤150s）；全量 516 过 / 1 失败（唯一失败为工作区未提交的 `config.example.json` fallback 10→30，与本批无关）。观察：`test_all_healthy_status_has_no_warning` 并行跑偶发一次握手竞争失败（复跑全绿），已入开放项。
+- 2026-11-06 B07 落盘：Cherry Studio 真实客户端反馈——`search_mcp_tool` 静态触发文案仍是 e2e 夹具示例，且服务清单只有名+工具数、无法表达服务能力。用户裁定 config 增加可选 `description`、上游 `instructions` 兜底、多行 bullet + 每条说明按 Unicode 码点截 160（含省略号）；登记 B07（功能批，插在 B05 前），当前批次指针推进至 B07；新增 D-33，修订 D-09/D-13，架构注入面/config 与愿景保密口径同步。
+- 2026-11-06 B07 归档：登记行翻 ✅ 压索引；当前批次指针回 B05；主 specs 同步 `tool-description`（多行清单、服务级说明、签名含说明）与 `upstream-config`（可选 `description` 字段）。实施：config 字段 fail-fast + 空白归一；`UpstreamConnection.instructions` 握手采集/停止清空/读失败 fail-soft；`ProxyServer._live_servers()` config 优先；160 码点截断与签名共源；静态触发文案与搜索提示去夹具化。验证：unit 243 过（1 例既有 `config.example` fallback 失败，已入开放项）、e2e 82 例 `-n 4` 115.1s、全量 553 过 / 1 既有失败、`openspec validate --specs --strict` 8/8；代码审核无第一层问题，两条第二层（docstring、归一化重复）已修。

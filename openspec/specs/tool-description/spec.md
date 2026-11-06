@@ -8,12 +8,17 @@
 
 ### Requirement: description 动态生成
 
-`search_mcp_tool` 的 description SHALL 由静态触发文案（英文，"何时该搜"的行为触发措辞）与服务清单动态拼接：清单列出每个 live 服务的名字与工具数（如 `hr (8 tools)`），按服务名字典序排列；unreachable 服务 SHALL NOT 出现在清单中。
+`search_mcp_tool` 的 description SHALL 由领域中立的静态触发文案（英文，"何时该搜"的行为触发措辞，不得写死示例服务名或 e2e 夹具领域）与服务清单动态拼接。清单按服务名字典序，每行一个 live 服务：`- 服务名 (N tools)`；该服务有服务级说明时追加 `: 说明`；unreachable 服务 SHALL NOT 出现在清单中。
 
 #### Scenario: tools/list 含服务清单
 
 - **WHEN** 代理以 4 个 live 上游（hr 8 工具、itops 12 工具、fleet_gen 42 工具、docs 6 工具）启动，下游拉取 tools/list
-- **THEN** `search_mcp_tool` 的 description 含按字典序排列的全部 4 个服务名与各自工具数
+- **THEN** `search_mcp_tool` 的 description 含按字典序排列的全部 4 个服务名与各自工具数，每个服务一行
+
+#### Scenario: 静态触发文案不含夹具示例
+
+- **WHEN** 下游拉取 `search_mcp_tool` 的 description
+- **THEN** 静态触发文案不出现 `hr`、`leave`、`records`、`operations`、`deployments`、`tickets`、`audits`、`reports` 等 e2e 示例词
 
 #### Scenario: 刷新后清单随之变化
 
@@ -55,7 +60,7 @@ live 服务数超过 `settings.description_max_servers` 时，清单 SHALL 只�
 
 ### Requirement: 仅签名变化时重注册
 
-代理 SHALL 以服务清单签名判断 description 是否变化，签名为决定 description 文本的可见集合：可见服务的 `sorted{(server, tool_count)}`、live 服务总数、不可达计数三者的组合（未超上限时可见集合即 live 全集）。签名不变时 SHALL NOT 重注册工具、SHALL NOT 发 list_changed 通知；签名变化时 SHALL 以更新后的 description 重注册 `search_mcp_tool`。
+代理 SHALL 以服务清单签名判断 description 是否变化，签名为决定 description 文本的可见集合：可见服务的 `sorted{(server, tool_count, 最终服务级说明文本)}`、live 服务总数、不可达计数三者的组合（未超上限时可见集合即 live 全集）。签名不变时 SHALL NOT 重注册工具、SHALL NOT 发 list_changed 通知；签名变化时 SHALL 以更新后的 description 重注册 `search_mcp_tool`。
 
 #### Scenario: 同签名两轮安静
 
@@ -67,9 +72,14 @@ live 服务数超过 `settings.description_max_servers` 时，清单 SHALL 只�
 - **WHEN** 某上游工具数从 8 变为 9 且刷新完成
 - **THEN** `search_mcp_tool` 以新 description 重注册，此后 tools/list 返回新清单
 
+#### Scenario: 服务说明变化重注册
+
+- **WHEN** 某上游重连后 `instructions` 变化，可见清单与工具数不变
+- **THEN** 签名变化，`search_mcp_tool` 以新 description 重注册并发 list_changed 通知
+
 #### Scenario: 被降级隐藏的服务不触发
 
-- **WHEN** live 服务数超过 `description_max_servers`，且某被隐藏服务的工具数发生变化（可见清单、总数、不可达计数均未变）
+- **WHEN** live 服务数超过 `description_max_servers`，且某被隐藏服务的工具数或说明发生变化（可见清单、总数、不可达计数均未变）
 - **THEN** 不重注册、不发 list_changed 通知（description 文本未变）
 
 ### Requirement: list_changed 双线通知
@@ -90,3 +100,47 @@ live 服务数超过 `settings.description_max_servers` 时，清单 SHALL 只�
 
 - **WHEN** 清单签名变化时无任何已建立会话（或推送失败）
 - **THEN** 代理不重试、不报错，刷新与索引行为照常完成
+
+### Requirement: 服务级说明来源与长度
+
+每个 live 服务的说明 SHALL 按优先级取 config 条目 `description`、上游 `initialize.instructions`；两者皆无时只显示名+工具数。`instructions` 在握手或重连成功时采集，连接不可达时 SHALL NOT 显示旧说明；读取失败按无说明处理且 MUST NOT 导致握手失败。说明 SHALL 折叠为单行，按 Unicode 码点计总长 ≤160（超出取前 157 码点 + `...`）；说明为用户/上游原文，可为非英文。说明 MUST NOT 写入 JSONL 索引或参与搜索匹配。
+
+#### Scenario: config description 优先
+
+- **WHEN** 某 live 服务同时有 config `description` 与上游 `instructions`
+- **THEN** description 清单显示 config `description`
+
+#### Scenario: instructions 兜底
+
+- **WHEN** 某 live 服务无 config `description`，但上游握手返回 `instructions`
+- **THEN** description 清单显示该 `instructions` 文本
+
+#### Scenario: 两者皆无只显示名与工具数
+
+- **WHEN** 某 live 服务既无 config `description` 也无上游 `instructions`
+- **THEN** 清单行只含服务名与工具数，不含说明分隔符
+
+#### Scenario: 说明过长按码点截断
+
+- **WHEN** 生效说明折叠单行后超过 160 个 Unicode 码点（含中文）
+- **THEN** 显示前 157 个码点加 `...`，总长恰为 160 个码点
+
+#### Scenario: 不可达不显示旧说明
+
+- **WHEN** 曾 live 且有说明的上游变为 unreachable
+- **THEN** description 清单不含该服务，也不显示其旧说明
+
+#### Scenario: instructions 读取失败不影响握手
+
+- **WHEN** 上游握手成功但读取 `instructions` 抛错
+- **THEN** 该服务仍记为 live、工具可搜索，说明按未配置处理
+
+#### Scenario: 说明不参与搜索匹配
+
+- **WHEN** 搜索关键词只出现在某服务的 config `description` 中，索引行内不含该词
+- **THEN** 不返回该服务的任何工具
+
+#### Scenario: 非英文说明原样显示
+
+- **WHEN** config `description` 为中文
+- **THEN** 注入的清单原样显示中文，不做翻译或转义

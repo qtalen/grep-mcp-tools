@@ -258,6 +258,7 @@ class UpstreamConnection:
     def __init__(self, entry: ServerEntry) -> None:
         self.entry = entry
         self.client: Client | None = None
+        self.instructions: str | None = None
         self.lock = asyncio.Lock()  # 同一上游 invoke 串行化
         self._task: asyncio.Task | None = None
         self._ready: asyncio.Future | None = None
@@ -270,6 +271,7 @@ class UpstreamConnection:
         index_root: Path,
     ) -> None:
         self.client = None  # 防御：不变式对任何调用点成立（非 live 态必 None）
+        self.instructions = None  # 非 live 态不保留旧说明
         loop = asyncio.get_running_loop()
         self._ready = loop.create_future()
         self._shutdown = asyncio.Event()
@@ -302,6 +304,7 @@ class UpstreamConnection:
                     return
 
                 self.client = client
+                self.instructions = self._read_instructions(client)
                 try:
                     write_tools_index(self.entry.name, tools, index_root)
                 except Exception as exc:  # 写盘失败（磁盘满/权限/文件被占用）→ 不得谎报 live
@@ -309,6 +312,7 @@ class UpstreamConnection:
                     registry.record_unreachable(self.entry.name, reason=reason)
                     _log_failure(self.entry.name, reason)
                     self.client = None
+                    self.instructions = None
                     return
                 registry.record_live(self.entry.name, tool_count=len(tools))
                 self._ready.set_result(None)
@@ -328,6 +332,24 @@ class UpstreamConnection:
         # 不变式：非 live 态 client 必为 None——invoke 以 client is None 单条件
         # 判死，残留旧值会让"曾 live 后死亡"的服务落到"工具不存在"错误分支。
         self.client = None
+        self.instructions = None
+
+    def _read_instructions(self, client: Client) -> str | None:
+        """读取上游服务级说明原始文本；config 已写说明时跳过，失败按无说明。
+
+        说明只用于被动 description 注入，属于增强信息——任何失败都不得
+        影响握手成功与索引落盘。折叠/截断统一由 search 层的共享纯函数
+        完成（design D4），本层只做类型与空值归一并保留原文。
+        """
+        if self.entry.description is not None:
+            return None
+        try:
+            value = client.instructions
+        except Exception:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return value
 
     def _is_alive(self) -> bool:
         return (

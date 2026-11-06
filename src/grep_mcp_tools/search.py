@@ -50,6 +50,26 @@ class IndexedTool:
 class LiveServer:
     name: str
     tool_count: int
+    description: str | None = None
+
+
+SERVICE_DESCRIPTION_MAX_CHARS = 160
+
+
+def _service_description_text(text: str | None) -> str | None:
+    """服务级说明归一化：折叠单行、空值归 None、按码点截断到总长 160。
+
+    渲染与签名必须共用本函数——签名是 description 文本的决定因素。
+    """
+
+    if not isinstance(text, str):
+        return None
+    normalized = " ".join(text.split())
+    if not normalized:
+        return None
+    if len(normalized) > SERVICE_DESCRIPTION_MAX_CHARS:
+        return normalized[: SERVICE_DESCRIPTION_MAX_CHARS - 3] + "..."
+    return normalized
 
 
 # ---------- description 注入面（下游 tools/list 的动态清单） ----------
@@ -73,9 +93,9 @@ def render_search_description(
 ) -> str:
     """拼接 search_mcp_tool 的动态 description：触发文案 + 服务清单。
 
-    清单为字典序单行（名+工具数）；超上限降级为前 N + ``(of M)`` 总数
-    标注；死者不计入清单、以 ``(k unavailable)`` 计数后缀 + 指针呈现
-    （被动信道纪律）；空配置与全挂文案可区分。
+    清单为字典序多行 bullet（``- 名 (N tools): 说明``）；超上限降级为
+    前 N + ``(of M)`` 总数标注；死者不计入清单、以 ``(k unavailable)``
+    计数后缀 + 指针呈现（被动信道纪律）；空配置与全挂文案可区分。
     """
     if not live_servers:
         if unavailable_count:
@@ -85,19 +105,24 @@ def render_search_description(
             )
         return f"{trigger_text}\n\nno upstream services configured"
     visible, total = _visible_servers(live_servers, max_servers)
-    entries = ", ".join(
-        f"{s.name} ({s.tool_count} tool{'s' if s.tool_count != 1 else ''})"
-        for s in visible
-    )
+    entries = "\n".join(f"- {_render_service_entry(s)}" for s in visible)
     header = (
         "Connected services"
         if total <= max_servers
         else f"Connected services (of {total})"
     )
-    line = f"{header}: {entries}"
+    line = f"{header}:\n{entries}"
     if unavailable_count:
-        line += f" ({unavailable_count} unavailable - run check_mcp_status)"
+        line += f"\n({unavailable_count} unavailable - run check_mcp_status)"
     return f"{trigger_text}\n\n{line}"
+
+
+def _render_service_entry(server: LiveServer) -> str:
+    entry = f"{server.name} ({server.tool_count} tool{'s' if server.tool_count != 1 else ''})"
+    description = _service_description_text(server.description)
+    if description:
+        entry += f": {description}"
+    return entry
 
 
 def roster_signature(
@@ -112,7 +137,10 @@ def roster_signature(
     """
     visible, total = _visible_servers(live_servers, max_servers)
     return (
-        tuple((s.name, s.tool_count) for s in visible),
+        tuple(
+            (s.name, s.tool_count, _service_description_text(s.description))
+            for s in visible
+        ),
         total,
         unavailable_count,
     )
@@ -217,8 +245,8 @@ def _over_threshold_response(
     text = (
         f"Too many matches: {total} tools match [{', '.join(keywords)}] "
         f"(threshold: {ctx.threshold}). No results were listed.\n"
-        'Narrow the search: add more keywords, or include a server name '
-        '(e.g. "hr leave").'
+        "Narrow the search: add more keywords, or include a connected service "
+        "name to scope the search."
     )
     return SearchResponse(kind="over_threshold", total_matches=total, text=text)
 
@@ -242,16 +270,16 @@ def _signpost_response(keywords: list[str], ctx: SearchContext) -> SearchRespons
         text = (
             f"No tools matched [{keyword_repr}].\n\n"
             f"{_render_service_list(ctx)}\n\n"
-            'Tip: try fewer or different keywords, or include a server name '
-            '(e.g. "hr leave").'
+            "Tip: try fewer or different keywords, or include a connected "
+            "service name to scope the search."
         )
     return SearchResponse(kind="signpost", text=text)
 
 
 def _empty_keywords_response(ctx: SearchContext) -> SearchResponse:
     text = (
-        'Usage: search_mcp_tool(keywords: ["leave", "hr"]) - pass one or more '
-        "keywords.\n\n" + _render_service_list(ctx)
+        'Usage: search_mcp_tool(keywords: ["keyword1", "keyword2"]) - pass one '
+        "or more keywords.\n\n" + _render_service_list(ctx)
     )
     return SearchResponse(kind="empty_keywords", text=text)
 

@@ -17,13 +17,25 @@ from grep_mcp_tools.health import HealthRegistry
 from grep_mcp_tools.server import ProxyServer
 
 
-def make_proxy(tmp_path: Path, registry: HealthRegistry) -> ProxyServer:
+def make_proxy(
+    tmp_path: Path,
+    registry: HealthRegistry,
+    connections: dict | None = None,
+) -> ProxyServer:
     config = Config(
         servers={},
         settings=Settings(),
         config_path=tmp_path / "config.json",
     )
-    return ProxyServer(config, registry, {}, index_root=tmp_path / "idx")
+    return ProxyServer(
+        config, registry, connections or {}, index_root=tmp_path / "idx"
+    )
+
+
+class FakeUpstreamInfo:
+    def __init__(self, instructions: str | None) -> None:
+        self.client = None
+        self.instructions = instructions
 
 
 class FakeSession:
@@ -70,6 +82,33 @@ async def test_signature_change_reregisters_and_notifies_both_lines(tmp_path: Pa
     # 新代线：bus 收到 ToolsListChanged
     assert len(bus_events) == 1
     assert type(bus_events[0]).__name__ == "ToolsListChanged"
+
+
+async def test_instructions_change_reregisters_and_notifies(tmp_path: Path) -> None:
+    """说明变化也是签名变化：重注册并尽力通知（config 静态，instructions 随重连变）。"""
+    registry = HealthRegistry()
+    registry.record_live("hr", tool_count=8)
+    connection = FakeUpstreamInfo("first instructions")
+    proxy = make_proxy(tmp_path, registry, {"hr": connection})
+
+    bus_events: list = []
+    proxy.bus.subscribe(bus_events.append)
+
+    async with Client(proxy.mcp) as client:
+        listing = await client.list_tools()
+        by_name = {tool.name: tool for tool in listing.tools}
+        assert "first instructions" in (by_name["search_mcp_tool"].description or "")
+
+        connection.instructions = "second instructions"
+        await proxy.sync_after_refresh()
+
+        listing = await client.list_tools()
+        by_name = {tool.name: tool for tool in listing.tools}
+        description = by_name["search_mcp_tool"].description or ""
+        assert "second instructions" in description
+        assert "first instructions" not in description
+
+    assert len(bus_events) == 1
 
 
 async def test_same_signature_stays_quiet(tmp_path: Path) -> None:

@@ -9,7 +9,10 @@
 from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
-mcp = MCPServer("hr")
+mcp = MCPServer(
+    "hr",
+    instructions="Employee records, leave and payroll for the demo HR service.",
+)
 
 
 @mcp.tool()

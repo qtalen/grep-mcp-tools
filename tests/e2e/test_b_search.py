@@ -236,8 +236,8 @@ def test_threshold_over_limit_rejects(
     text = _search(variant.session, ["region"])
     assert "Too many matches: 4 tools match [region] (threshold: 3)." in text
     assert "No results were listed." in text
-    assert "Narrow the search: add more keywords, or include a server name" in text
-    assert '(e.g. "hr leave")' in text
+    assert "Narrow the search: add more keywords, or include a connected service name" in text
+    assert "to scope the search" in text
     assert _targets(text) == []
 
 

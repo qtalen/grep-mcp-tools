@@ -305,3 +305,56 @@ def test_utf8_bom_config_is_accepted(tmp_path):
     path.write_bytes(b"\xef\xbb\xbf" + payload.encode("utf-8"))
     config = load_config(path)
     assert set(config.servers) == {"hr"}
+
+
+# ---------- 服务级 description ----------
+
+
+def test_server_description_parsed(tmp_path):
+    path = write_config(
+        tmp_path,
+        {
+            "mcpServers": {
+                "hr": {
+                    "command": "python",
+                    "description": "Employee records and leave management",
+                }
+            }
+        },
+    )
+    config = load_config(path)
+    assert config.servers["hr"].description == "Employee records and leave management"
+
+
+def test_server_description_absent_is_none(tmp_path):
+    path = write_config(tmp_path, {"mcpServers": {"hr": {"command": "python"}}})
+    assert load_config(path).servers["hr"].description is None
+
+
+def test_server_description_strips_outer_whitespace(tmp_path):
+    path = write_config(
+        tmp_path,
+        {"mcpServers": {"hr": {"command": "python", "description": "  hello  "}}},
+    )
+    assert load_config(path).servers["hr"].description == "hello"
+
+
+@pytest.mark.parametrize("bad_value", [42, {"text": "x"}, ["x"]])
+def test_server_description_wrong_type_fails_fast(tmp_path, bad_value):
+    path = write_config(
+        tmp_path,
+        {"mcpServers": {"hr": {"command": "python", "description": bad_value}}},
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(path)
+    message = str(exc_info.value)
+    assert "hr" in message and "description" in message
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+def test_server_description_blank_is_none(tmp_path, blank):
+    path = write_config(
+        tmp_path,
+        {"mcpServers": {"hr": {"command": "python", "description": blank}}},
+    )
+    assert load_config(path).servers["hr"].description is None

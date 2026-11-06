@@ -13,6 +13,7 @@ def test_config_example_parses() -> None:
     config = load_config(EXAMPLE)
     assert set(config.servers) == {"hr", "itops", "audit"}
     assert config.servers["hr"].transport == "stdio"
+    assert config.servers["hr"].description == "Employee records, leave and payroll management."
     assert config.servers["itops"].transport == "http"
     assert config.servers["audit"].transport == "sse"
 

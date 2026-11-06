@@ -48,11 +48,10 @@ __all__ = ["ProxyServer", "run_proxy", "run_refresh_loop", "status_text"]
 SEARCH_TRIGGER_TEXT = (
     "Search the indexed tool catalog of all connected upstream MCP servers. "
     "Call this FIRST whenever the task might need a capability provided by an "
-    "upstream service (records, HR, operations, deployments, tickets, audits, "
-    "reports...). Pass one or more keywords; multiple keywords must all match. "
+    "upstream service. Pass one or more keywords; multiple keywords must all match. "
     "If no tool matches all keywords, partial matches are returned ranked by how "
-    "many matched. A server name works as a keyword too: [\"hr\", \"leave\"] "
-    "searches within the hr service. Results contain copy-ready targets for "
+    "many matched. A connected service name works as a keyword too; including one "
+    "scopes the search to that service. Results contain copy-ready targets for "
     "invoke_this_tool, parameter types, and [destructive] warnings."
 )
 
@@ -77,6 +76,7 @@ class Upstream(Protocol):
 
     client: object | None
     lock: asyncio.Lock
+    instructions: str | None
 
 
 def status_text(registry: HealthRegistry) -> str:
@@ -324,10 +324,32 @@ class ProxyServer:
 
     # ---------- description 注入面 ----------
 
+    def _live_servers(self) -> list[LiveServer]:
+        """live 服务清单 + 生效说明：config description 优先，instructions 兜底。
+
+        config 不热加载，但上游重连后的 instructions 可能变化，故每次现取；
+        config/connections 缺该服务时说明为 None（既有单测用空映射构造）。
+        """
+        servers: list[LiveServer] = []
+        for live in self.registry.live_servers():
+            entry = self.config.servers.get(live.name)
+            description = entry.description if entry is not None else None
+            if description is None:
+                connection = self.connections.get(live.name)
+                description = getattr(connection, "instructions", None)
+            servers.append(
+                LiveServer(
+                    name=live.name,
+                    tool_count=live.tool_count,
+                    description=description,
+                )
+            )
+        return servers
+
     def _render_search_description(self) -> str:
         return render_search_description(
             SEARCH_TRIGGER_TEXT,
-            self.registry.live_servers(),
+            self._live_servers(),
             self.registry.unavailable_count(),
             self.config.settings.description_max_servers,
         )
@@ -335,7 +357,7 @@ class ProxyServer:
     def _current_roster_signature(self) -> tuple:
         """description 文本的决定因素（重注册与通知的触发判据）。"""
         return roster_signature(
-            self.registry.live_servers(),
+            self._live_servers(),
             self.registry.unavailable_count(),
             self.config.settings.description_max_servers,
         )
@@ -343,7 +365,7 @@ class ProxyServer:
     # ---------- 搜索 ----------
 
     async def search(self, keywords: list[str]) -> SearchResponse:
-        live = self.registry.live_servers()
+        live = self._live_servers()
         tools = load_live_tools([server.name for server in live], self.index_root)
         context = SearchContext(
             tools=tuple(tools),

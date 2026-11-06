@@ -89,3 +89,61 @@ def test_description_empty_config_is_self_consistent(
     assert "no upstream services configured" in description
     assert "Connected services" not in description
     assert "unavailable" not in description
+
+
+def test_description_uses_upstream_instructions(std: "StdStack") -> None:
+    """无 config description 时，上游 initialize.instructions 兜底显示。"""
+    description = _search_description(std.session)
+
+    assert (
+        "- hr (8 tools): Employee records, leave and payroll for the demo HR service."
+        in description
+    )
+
+
+def test_description_config_beats_upstream_instructions(
+    launch: Callable[..., "Variant"],
+) -> None:
+    """config description 优先于上游 instructions。"""
+    variant = launch(
+        {
+            "hr": {
+                "command": sys.executable,
+                "args": [str(DEMO_DIR / "hr.py")],
+                "description": "Config-level HR capability.",
+            }
+        },
+        settings={"handshake_timeout": 10, "refresh_interval": 600},
+    )
+    assert variant.session is not None
+    description = _search_description(variant.session)
+
+    assert "- hr (8 tools): Config-level HR capability." in description
+    assert "Employee records, leave and payroll" not in description
+
+
+def test_description_truncates_long_config_blurb(
+    launch: Callable[..., "Variant"],
+) -> None:
+    """config description 超过 160 码点：前 157 + ...（含中文）。"""
+    variant = launch(
+        {
+            "hr": {
+                "command": sys.executable,
+                "args": [str(DEMO_DIR / "hr.py")],
+                "description": "中" * 200,
+            }
+        },
+        settings={"handshake_timeout": 10, "refresh_interval": 600},
+    )
+    assert variant.session is not None
+    description = _search_description(variant.session)
+
+    assert f"- hr (8 tools): {'中' * 157}..." in description
+
+
+def test_description_is_not_searchable(std: "StdStack") -> None:
+    """服务说明只进被动 description，不参与搜索匹配。"""
+    text = std.session.call_tool_text("search_mcp_tool", {"keywords": ["demo"]})
+
+    assert text.startswith("No tools matched [demo].")

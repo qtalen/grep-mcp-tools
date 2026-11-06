@@ -42,6 +42,7 @@ class ServerEntry:
     env: dict[str, str] = field(default_factory=dict)
     url: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
+    description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,7 @@ def _parse_entry(name: str, entry: dict) -> ServerEntry:
     args = _parse_string_list(name, entry, "args")
     env = _parse_string_map(name, entry, "env")
     headers = _parse_string_map(name, entry, "headers")
+    description = _parse_server_description(name, entry)
 
     return ServerEntry(
         name=name,
@@ -184,7 +186,19 @@ def _parse_entry(name: str, entry: dict) -> ServerEntry:
         env=env,
         url=url,
         headers=headers,
+        description=description,
     )
+
+
+def _parse_server_description(name: str, entry: dict) -> str | None:
+    """可选服务级说明：仅校验类型；空白折叠留给注入面（见 B07 design D4）。"""
+    value = entry.get("description")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"server {name!r}: 'description' must be a string")
+    stripped = value.strip()
+    return stripped or None
 
 
 def _parse_string_list(name: str, entry: dict, key: str) -> list[str]:

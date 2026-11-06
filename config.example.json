@@ -3,6 +3,7 @@
     "hr": {
       "command": "python",
       "args": ["tests/e2e/demo_servers/hr.py"],
+      "description": "Employee records, leave and payroll management.",
       "env": {
         "HR_MODE": "demo"
       }

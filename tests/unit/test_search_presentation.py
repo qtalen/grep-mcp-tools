@@ -2,10 +2,30 @@
 
 from __future__ import annotations
 
-from grep_mcp_tools.search import search
+from grep_mcp_tools.search import _clip, search
 from tests.unit.search_helpers import make_ctx, row
 
 LIVE = [("hr", 8), ("itops", 12), ("audit", 3)]
+
+
+def test_clip_within_limit_unchanged():
+    assert _clip("abc", 3) == "abc"
+    assert _clip("abcdef", 6) == "abcdef"
+    assert _clip("", 5) == ""
+
+
+def test_clip_over_limit_uses_ellipsis():
+    assert _clip("abcdefg", 6) == "abc..."
+    assert _clip("a" * 241, 240) == "a" * 237 + "..."
+
+
+def test_clip_counts_unicode_codepoints():
+    assert _clip("中文字符甲乙丙", 6) == "中文字..."
+
+
+def test_clip_tiny_limits_cut_without_ellipsis():
+    assert _clip("abcd", 3) == "abc"
+    assert _clip("abcde", 4) == "a..."
 
 
 def test_signpost_lists_live_services_with_counts():
@@ -116,3 +136,121 @@ def test_empty_config_empty_keywords_says_not_configured():
     assert response.kind == "empty_keywords"
     assert "No upstream services are configured" in response.text
     assert "0 configured" not in response.text
+
+
+# ---------- 参数描述渲染（D-34） ----------
+
+
+def _tool_with_params(properties: dict, required: tuple[str, ...] = ()):
+    return [
+        row(
+            "hr",
+            "get_leave",
+            "Fetch the leave record",
+            input_schema={
+                "type": "object",
+                "properties": properties,
+                "required": list(required),
+            },
+        )
+    ]
+
+
+def test_param_enum_description_rendered_verbatim():
+    enum_desc = "搜索类型 枚举值: 11:沪深京A股;21:基金;22:ETF"
+    tools = _tool_with_params(
+        {"query_type": {"type": "string", "description": enum_desc}}
+    )
+    text = search(["leave"], make_ctx(tools)).text
+    assert f"  - query_type (string, optional) - {enum_desc}" in text
+
+
+def test_param_description_folds_whitespace_to_single_line():
+    tools = _tool_with_params(
+        {"keyword": {"type": "string", "description": "line1\n  line2\t x"}}
+    )
+    text = search(["leave"], make_ctx(tools)).text
+    assert "line1 line2 x" in text
+    assert "  - keyword (string, optional) - line1 line2 x" in text
+
+
+def test_param_description_rendered_in_full_without_truncation():
+    description = "a" * 300
+    tools = _tool_with_params({"keyword": {"type": "string", "description": description}})
+    text = search(["leave"], make_ctx(tools)).text
+    assert description in text
+    assert "..." not in text
+
+
+def test_param_description_long_unicode_rendered_in_full():
+    description = "中" * 300
+    tools = _tool_with_params({"keyword": {"type": "string", "description": description}})
+    text = search(["leave"], make_ctx(tools)).text
+    assert description in text
+    assert "..." not in text
+
+
+def test_param_without_description_has_no_dash_suffix():
+    tools = _tool_with_params({"name": {"type": "string"}})
+    lines = search(["leave"], make_ctx(tools)).text.splitlines()
+    assert "  - name (string, optional)" in lines
+    assert "  - name (string, optional) -" not in lines
+
+
+def test_required_param_without_description_has_no_optional_or_dash():
+    tools = _tool_with_params({"name": {"type": "string"}}, required=("name",))
+    lines = search(["leave"], make_ctx(tools)).text.splitlines()
+    assert "  - name (string)" in lines
+
+
+def test_partial_branch_renders_param_descriptions():
+    tools = [
+        row(
+            "hr",
+            "alpha_tool",
+            "Alpha tool",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "a": {"type": "string", "description": "参数甲说明"},
+                },
+                "required": [],
+            },
+        ),
+        row(
+            "itops",
+            "beta_tool",
+            "Beta tool",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "b": {"type": "string", "description": "参数乙说明"},
+                },
+                "required": [],
+            },
+        ),
+    ]
+    response = search(["alpha", "beta"], make_ctx(tools))
+    assert response.kind == "partial"
+    assert "参数甲说明" in response.text
+    assert "参数乙说明" in response.text
+
+
+def test_over_threshold_lists_no_params():
+    tools = [
+        row(
+            "hr",
+            f"leave_{index}",
+            "leave tool",
+            input_schema={
+                "type": "object",
+                "properties": {"x": {"type": "string", "description": "参数说明"}},
+                "required": [],
+            },
+        )
+        for index in range(3)
+    ]
+    response = search(["leave"], make_ctx(tools, threshold=2))
+    assert response.kind == "over_threshold"
+    assert "params:" not in response.text
+    assert "  - " not in response.text

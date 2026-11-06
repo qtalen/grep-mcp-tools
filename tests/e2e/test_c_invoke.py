@@ -1,4 +1,4 @@
-"""C 区：invoke 透传（14 例）。
+"""C 区：invoke 透传（15 例）。
 
 契约来源：`src/grep_mcp_tools/server.py::ProxyServer.invoke`（代理级错误文案
 以 `Proxy error:` 开头）与 `docs/design/batches/B03-e2e-matrix.md`『C invoke
@@ -15,6 +15,8 @@ import sys
 import threading
 import time
 from typing import TYPE_CHECKING
+
+import pytest
 
 from tests.e2e.harness import (
     DEMO_DIR,
@@ -265,3 +267,20 @@ def test_invoke_concurrent_upstreams_do_not_block(launch) -> None:
     assert "slept 2" in results["slow"][0]
     assert results["hr"][1] is False
     assert "employee E-9" in results["hr"][0]
+
+
+def test_invoke_protocol_error_is_self_describing(launch) -> None:
+    """上游 JSON-RPC 错误透传时 message 追加 code/data 摘要（最差宿主也自纠）。"""
+    variant = launch(
+        {"proto": {"command": sys.executable, "args": [str(DEMO_DIR / "itops_protocol.py")]}},
+        settings={"handshake_timeout": 10, "refresh_interval": 600},
+    )
+
+    text, is_error = _invoke(variant.session, "proto__protocol_boom")
+
+    assert is_error is True
+    assert "upstream jsonrpc error" in text
+    assert "code=-32603" in text
+    assert "httpStatus" in text
+    assert "transient" in text
+    assert "Proxy error" not in text

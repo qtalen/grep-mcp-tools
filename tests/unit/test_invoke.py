@@ -224,6 +224,89 @@ async def test_upstream_mcp_error_is_reraised_as_protocol_error(tmp_path: Path) 
         await proxy.invoke("hr__weird", {})
 
 
+def _proxy_raising(tmp_path: Path, exc: MCPError) -> ProxyServer:
+    async def handler(name: str, args: dict) -> CallToolResult:
+        raise exc
+
+    registry = HealthRegistry()
+    registry.record_live("hr", tool_count=1)
+    seed_index(tmp_path, "hr", ["weird"])
+    return build_proxy(
+        tmp_path, registry=registry, connections={"hr": FakeUpstream(handler)}
+    )
+
+
+async def test_upstream_mcp_error_is_enriched_with_code_and_data(tmp_path: Path) -> None:
+    """富化：message 追加 code/data 摘要，code/data 原值不变。"""
+    proxy = _proxy_raising(
+        tmp_path, MCPError(-32603, "Server returned an error response", {"httpStatus": 502})
+    )
+
+    with pytest.raises(MCPError) as excinfo:
+        await proxy.invoke("hr__weird", {})
+
+    exc = excinfo.value
+    assert exc.code == -32603
+    assert exc.data == {"httpStatus": 502}
+    assert "upstream jsonrpc error" in exc.message
+    assert "code=-32603" in exc.message
+    assert "502" in exc.message
+
+
+async def test_upstream_mcp_error_without_data_omits_data_segment(tmp_path: Path) -> None:
+    proxy = _proxy_raising(tmp_path, MCPError(-32603, "boom"))
+
+    with pytest.raises(MCPError) as excinfo:
+        await proxy.invoke("hr__weird", {})
+
+    exc = excinfo.value
+    assert exc.data is None
+    assert "code=-32603" in exc.message
+    assert "data=" not in exc.message
+
+
+async def test_upstream_mcp_error_with_unserializable_data_degrades(tmp_path: Path) -> None:
+    """data 无法 JSON 序列化（循环引用）→ 降级 str(data)，不得因富化再抛异常。"""
+    cycle: dict = {}
+    cycle["self"] = cycle
+    proxy = _proxy_raising(tmp_path, MCPError(1, "weird", cycle))
+
+    with pytest.raises(MCPError) as excinfo:
+        await proxy.invoke("hr__weird", {})
+
+    exc = excinfo.value
+    assert exc.code == 1
+    assert "upstream jsonrpc error" in exc.message
+    assert "data=" in exc.message
+    assert "{'self'" in exc.message  # str() 降级路径，而非 json.dumps
+
+
+async def test_upstream_mcp_error_data_digest_is_clipped(tmp_path: Path) -> None:
+    proxy = _proxy_raising(tmp_path, MCPError(1, "big", "x" * 600))
+
+    with pytest.raises(MCPError) as excinfo:
+        await proxy.invoke("hr__weird", {})
+
+    message = excinfo.value.message
+    # 摘要按码点截到 500：JSON 字符串首尾各有一个引号，故保留 496 个 x + "..."
+    assert '"' + "x" * 496 + "..." in message
+    assert "x" * 497 not in message
+
+
+async def test_upstream_mcp_error_data_digest_boundary(tmp_path: Path) -> None:
+    """序列化后恰好 500 码点不截断；501 码点截到 497 + "..."。"""
+    exact = _proxy_raising(tmp_path, MCPError(1, "m", "x" * 498))  # json 长 500
+    with pytest.raises(MCPError) as excinfo:
+        await exact.invoke("hr__weird", {})
+    assert '"' + "x" * 498 + '"' in excinfo.value.message
+    assert '"' + "x" * 498 + '..."' not in excinfo.value.message
+
+    over = _proxy_raising(tmp_path, MCPError(1, "m", "x" * 499))  # json 长 501
+    with pytest.raises(MCPError) as excinfo:
+        await over.invoke("hr__weird", {})
+    assert '"' + "x" * 496 + "..." in excinfo.value.message
+
+
 async def test_same_upstream_invokes_are_serialized(tmp_path: Path) -> None:
     active = 0
     max_active = 0

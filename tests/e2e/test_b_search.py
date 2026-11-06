@@ -57,6 +57,19 @@ def _gizmos_variant(launch: "Callable[..., Variant]") -> "Variant":
     )
 
 
+def _cjk_concept_variant(launch: "Callable[..., Variant]") -> "Variant":
+    """B09 拆词召回夹具：中文描述只含词根（概念 / 板块 / 成分股）。"""
+    return launch(
+        {
+            "cjk_concept": {
+                "command": sys.executable,
+                "args": [str(DEMO_DIR / "cjk_concept.py")],
+            }
+        },
+        {"handshake_timeout": 10, "refresh_interval": 600},
+    )
+
+
 # ---------- 5.1 共享 fixture：匹配 / 排序 / 格式 ----------
 
 
@@ -315,13 +328,17 @@ def test_empty_keywords_usage_and_service_hint(std: "StdStack") -> None:
 
 
 def test_regex_metacharacters_treated_as_literals(std: "StdStack") -> None:
-    """正则元字符按字面：region_.* / (leave 不解释为正则，不报错、无命中。"""
-    dotted = _search(std.session, ["region_.*"])
-    assert dotted.startswith("No tools matched [region_.*].")
+    """正则元字符按字面：zqx_.* / (zqx 不解释为正则，不报错、无命中。
+
+    关键词有意选无片段命中的乱词（zqx），避免 B09 拆词补充层把
+    region_/leave 的词根片段救回来，从而保住"按字面、不展开"的测试本意。
+    """
+    dotted = _search(std.session, ["zqx_.*"])
+    assert dotted.startswith("No tools matched [zqx_.*].")
     assert _targets(dotted) == []
 
-    paren = _search(std.session, ["(leave"])
-    assert paren.startswith("No tools matched [(leave].")
+    paren = _search(std.session, ["(zqx"])
+    assert paren.startswith("No tools matched [(zqx].")
     assert _targets(paren) == []
 
     # 对照：去掉元字符后 region_ 前缀按字面照常命中。
@@ -352,9 +369,11 @@ def test_result_format_target_params_and_destructive_marker(std: "StdStack") -> 
     """返回格式：可复制 target、参数类型、[destructive] 标记不拼进 target。"""
     text = _search(std.session, ["leave"])
 
-    # target 独占条目首段，参数类型单独一行；同一响应内 target 可原样复制。
-    assert "params: employee_id (string), days (integer), reason (string)" in text
-    assert "params: request_id (string)" in text
+    # target 独占条目首段，参数逐行列出（类型 + 描述）；同一响应内 target 可原样复制。
+    assert "params:\n  - employee_id (string)" in text
+    assert "  - days (integer)" in text
+    assert "  - reason (string)" in text
+    assert "  - request_id (string)" in text
 
     # destructive 条目的首段 = target + 空格 + 标记（标记不在 target 内）。
     first_segments = [
@@ -405,3 +424,45 @@ def test_string_matches_almost_everything(std: "StdStack") -> None:
     assert text.startswith(f"{expected} tool(s) matched [string]:")
     assert len(_targets(text)) == expected
     assert "threshold" not in text
+
+
+# ---------- B09 拆词召回补充（D-36） ----------
+
+
+def test_chinese_compound_recalls_fragments_with_loose_marker(
+    launch: "Callable[..., Variant]",
+) -> None:
+    """"概念板块" 整串不命中，拆词片段救回概念/板块工具并标 [loose]。"""
+    variant = _cjk_concept_variant(launch)
+    text = _search(variant.session, ["概念板块", "成分股"])
+
+    assert text.startswith("Partial match: no tool matched all keywords [概念板块, 成分股].")
+    assert "loose fragment" in text
+    # 整串命中恒在前（成分股 → ETF），补充条目按片段命中数+位置序在后。
+    assert _targets(text) == [
+        "cjk_concept__list_etf_constituent_stks",
+        "cjk_concept__list_concept_hold_fund",
+        "cjk_concept__list_stock_board",
+    ]
+    loose_lines = [line for line in text.splitlines() if line.endswith("[loose]")]
+    assert len(loose_lines) == 2
+    assert any("list_concept_hold_fund" in line for line in loose_lines)
+    assert any("list_stock_board" in line for line in loose_lines)
+    # 标记不拼进 target 串。
+    assert "cjk_concept__list_concept_hold_fund[loose]" not in text
+
+
+def test_fragment_only_hits_do_not_fall_back_to_signpost(
+    launch: "Callable[..., Variant]",
+) -> None:
+    """整串零命中但片段命中 → partial（带 [loose]），不走路标。"""
+    variant = _cjk_concept_variant(launch)
+    text = _search(variant.session, ["概念板块"])
+
+    assert text.startswith("Partial match:")
+    assert "No tools matched" not in text
+    assert _targets(text) == [
+        "cjk_concept__list_concept_hold_fund",
+        "cjk_concept__list_stock_board",
+    ]
+    assert sum(1 for line in text.splitlines() if line.endswith("[loose]")) == 2

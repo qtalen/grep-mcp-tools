@@ -20,6 +20,8 @@
 | [B04 agent 测试台](batches/B04-agent-harness.md) | 真 LLM 量化效果：A/B 基线 + 消融 | 地基批 | ✅ 已归档 2026-11-05 | B03 |
 | [B06 调用日志](batches/B06-call-log.md) | 真实客户端（Cherry Studio）调用观测：argv 开关 + JSONL 调用记录 | 地基批 | ✅ 已归档 2026-11-06 | B02（行为面） |
 | [B07 服务级说明注入](batches/B07-service-description.md) | config/上游说明里的服务能力摘要注入 `search_mcp_tool` description | 功能批 | ✅ 已归档 2026-11-06 | B02（注入面） |
+| [B08 调用自纠信息可见性](batches/B08-param-and-error-visibility.md) | 搜索结果补参数描述（枚举/约束可见）+ 上游协议错误富化（code/data 可见） | 功能批 | ✅ 已归档 2026-11-06 | B02（渲染）/ B06（日志） |
+| [B09 拆词召回补充](batches/B09-split-keyword-recall.md) | AND=0 分支补关键词拆片段匹配（中文 2-gram / ASCII 边界），补充条目 `[loose]` 标注 | 功能批 | ✅ 已归档 2026-11-06 | B02（读路径）/ B08（同文件，须先完成） |
 | [B05 发布](batches/B05-release-pypi.md) | PyPI 公共包 0.1.0 | 功能批 | ⬜ 未开工 | B03（B04 结果可引述） |
 
 ## 开放项与遗留总账（已立项想法 + 待修遗留）
@@ -32,8 +34,9 @@
 | B04 观察：t2 词汇失配 | 旧任务与上游能力不匹配已修订（"审计日志保留多久"，上游 400 days）。重跑后召回 5/5、a 1/5 vs b 4/5；a 的 5 个失败全部是跨服务 docs 探索，目标 `audit__audit_trail_retention` 均已正确调用 | ✅ 已重跑（结论见"跨服务只读探索"项） |
 | B04 判分：跨服务只读探索 | t2 重跑中 a/c/d 的失败几乎全部是额外调用 `docs__search_docs`/`docs__list_documents` 后仍正确调用目标；D-30 继承 D-29 的"跨服务即失败"把它判为选择失败。是否允许"目标已正确调用 + 额外跨服务只读探索"通过，待裁决 | 🔴 待裁决（B06 调用日志可提供真实客户端证据） |
 | B06 观测盲区 | 被 SDK schema 拒绝的调用（未进工具函数）与 tools/list 事件不进调用日志；需要时改 middleware 挂点或加事件 | 💤 首版接受 |
-| E2E 并发抖动观察 | `test_all_healthy_status_has_no_warning` 在 `-n 4` 下曾偶发握手竞争失败一次（2026-11-06 B06 复跑出现；单独跑通过、复跑全绿）；未定位、未改测试 | 💤 待观察 |
-| 召回失败归因：超量拒绝 / OR 截断 | 重判后 a 臂 `retrieval_miss` = 0（25/25 召回成功），未触发"占比 ≥50% 或致召回 gate 不达标"的改动条件 | ✅ 已关闭（2026-11-05） |
+| E2E 并发抖动观察 | `test_all_healthy_status_has_no_warning` 在 `-n 4` 下曾偶发握手竞争失败一次（2026-11-06 B06 复跑出现；B08 全量复跑再次出现，表现为 `test_case_insensitive_three_forms` / `test_description_lists_live_services` 共享 fixture 超时，单独复跑均通过）；未定位、未改测试 | 💤 待观察 |
+| 召回失败归因：超量拒绝 / OR 截断 | 重判后 a 臂 `retrieval_miss` = 0（25/25 召回成功），未触发"占比 ≥50% 或致召回 gate 不达标"的改动条件；真实客户端日志催生 D-36 拆词补充层（B09） | ✅ 已关闭（2026-11-05；2026-11-06 由 B09 追加缓解） |
+| 召回盲区：`matches` 分支入口型工具 | AND 命中 > 0 时，措辞与关键词无交集的入口型工具（如名称→代码翻译器 `search`）被 AND 排他性挡在批次外。真实日志 31 个去重查询中该工具 26 个不出现；拆词补充层只作用于 AND=0，不覆盖此盲区。待真实客户端新日志评估（可能方向：字段加权/入口工具提示语/另立批次） | 💤 待评估（2026-11-06） |
 | B04 判分误判（已修） | 负样本完成断言裸词 `starred` 误伤"点 Star 按钮 / GitHub API 路径"，曾使直挂臂 t5 5/5→4/5 并假象达成 M2；已修词表 + 否定邻域排除 + 真实 transcript 回归，重判不需重跑 API | ✅ 已修复（2026-11-05） |
 | 代理 HTTP 团队共享形态 | 多客户端并发、索引共享、鉴权设计（见 D-16） | 💤 v2 候选 |
 | 治理/白名单 | 按下游客户端过滤可搜可调的上游工具（企业管控诉求） | 💤 v2 候选 |
@@ -63,3 +66,7 @@
 - 2026-11-06 B07 落盘：Cherry Studio 真实客户端反馈——`search_mcp_tool` 静态触发文案仍是 e2e 夹具示例，且服务清单只有名+工具数、无法表达服务能力。用户裁定 config 增加可选 `description`、上游 `instructions` 兜底、多行 bullet + 每条说明按 Unicode 码点截 160（含省略号）；登记 B07（功能批，插在 B05 前），当前批次指针推进至 B07；新增 D-33，修订 D-09/D-13，架构注入面/config 与愿景保密口径同步。
 - 2026-11-06 B07 归档：登记行翻 ✅ 压索引；当前批次指针回 B05；主 specs 同步 `tool-description`（多行清单、服务级说明、签名含说明）与 `upstream-config`（可选 `description` 字段）。实施：config 字段 fail-fast + 空白归一；`UpstreamConnection.instructions` 握手采集/停止清空/读失败 fail-soft；`ProxyServer._live_servers()` config 优先；160 码点截断与签名共源；静态触发文案与搜索提示去夹具化。验证：unit 243 过（1 例既有 `config.example` fallback 失败，已入开放项）、e2e 82 例 `-n 4` 115.1s、全量 553 过 / 1 既有失败、`openspec validate --specs --strict` 8/8；代码审核无第一层问题，两条第二层（docstring、归一化重复）已修。
 - 2026-11-06 B07 归档后更正（D-33，用户裁定）：160 码点写不下完整能力说明，服务级说明上限放宽到 500 码点（超出取前 497 + `...`）；已随 change `b07-description-500` 归档同步 D-13/D-33、架构注入面、愿景 token 账（最坏 +7.5k 字符）与主 spec `tool-description`；代码/测试边界重写，unit 243 过（1 例既有 `config.example` fallback 失败）、e2e 82 例 `-n 4` 133.7s、`openspec validate --specs --strict` 8/8。
+- 2026-11-06 B08 落盘：真实客户端调用日志（`call_log.jsonl`，Cherry Studio + 阿里云市场行情上游，76 次调用）分析定位两个可用性缺口——① 搜索结果不带参数描述，模型 14 次 `search` 调用 12 次传非法枚举标签得"成功但零命中"；② 上游网关瞬时故障的通用错误文案让模型误判为参数错误、白改参数。用户裁定错误侧采用"富化 message、保 code/data"方案。登记 B08（功能批，插在 B05 前），新增 D-34（参数描述渲染）/D-35（协议错误富化），当前批次指针推进至 B08。
+- 2026-11-06 B08 归档：登记行翻 ✅；当前批次指针推进至 B09；主 specs 同步 `tool-search`（参数逐行渲染、不截断）、`tool-invoke`（协议错误富化保 code/data）、`call-log`（upstream_error 记富化文本）。实施：`search.py` 的 `_clip` + `_render_params` 多行渲染（参数描述折叠单行、完整不截断）；`server.py` 的 `_enrich_upstream_error`（message 追加 code/data 摘要、data 摘要 500 码点、序列化失败降级 `str`）；新增独立 stdio 变体 `itops_protocol.py` 与 E2E 协议错误用例。验证：unit 280 过 / 1 既有失败（`config.example` fallback）、e2e `-n 4` 85 例 126.78s（首跑 2 例既有并发抖动超时、复跑全绿）、`openspec validate --strict` 通过、真实 102 工具索引冒烟枚举表完整可见。实施中用户裁定参数描述不截断（原 240 码点方案作废），档案与 D-34 已同步。
+- 2026-11-06 B09 落盘：真实日志 17:30 会话 `[概念板块, 成分股]` 未召回 `list_concept_hold_fund`（模型绕道行业工具）——中文复合词整串匹配的结构性缺口。登记 B09（功能批，插在 B05 前、排在 B08 后），新增 D-36（AND=0 分支拆词补充层、`[loose]` 标注、两池合计受样品上限）；`matches` 分支入口型工具召回盲区入开放项待评估。
+- 2026-11-06 B09 归档：登记行翻 ✅ 压索引；当前批次指针推进至 B05；主 specs 同步 `tool-search`（OR 兜底扩展 + 拆词片段补充层 requirement、结果格式加 `[loose]`）。实施：`search.py` 新增 `_split_keyword`/`_split_camel_segment`/`_split_keywords`（CJK 2-gram、ASCII 边界+camelCase、跨关键词合并去重）；AND=0 分支整串样品 + 补充池（排除整串命中全集）、两池合计 ≤ `fallback_sample_size`、`[loose]` 行尾标注、`total_matches`/`outcome.hits` 维持整串口径、K=0 时 header 与旧版逐字一致。验证：新增单测 24 例、E2E 夹具 `cjk_concept.py` + 3 例（含正则元字符用例改用无片段乱词保本意）；真实 31 查询重放目标 `list_concept_hold_fund` 召回、补充池 showing 均值 ≈1.7/最大 10、仅 2 个设计内 signpost→partial 翻转；unit 284 过 / 1 既有失败（`config.example` fallback）、e2e 85 例 `-n 4` 144.18s、`openspec validate --specs --strict` 8/8。审核无第一层问题，第二层（camelCase 数字边界口径、重放统计口径、类型注解）与建议（CJK 端点/5 字/确定性用例）已修。

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import sys
 import time
 from contextvars import ContextVar
@@ -37,6 +38,7 @@ from grep_mcp_tools.search import (
     SearchContext,
     LiveServer,
     SearchResponse,
+    _clip,
     render_search_description,
     roster_signature,
     search,
@@ -117,6 +119,21 @@ _error_kind: ContextVar[str | None] = ContextVar("grep_mcp_tools_error_kind", de
 
 def _elapsed_ms(started: float) -> int:
     return int(round((time.perf_counter() - started) * 1000))
+
+
+UPSTREAM_ERROR_DATA_LIMIT = 500  # data 摘要上限（Unicode 码点，D-35）
+
+
+def _enrich_upstream_error(exc: MCPError) -> MCPError:
+    """重抛同 code/data 的 MCPError，message 追加 code/data 摘要（最差宿主只见 message 也能自纠）。"""
+    detail = f"code={exc.code}"
+    if exc.data is not None:
+        try:
+            data_text = json.dumps(exc.data, ensure_ascii=False, default=str)
+        except Exception:
+            data_text = str(exc.data)
+        detail += f", data={_clip(data_text, UPSTREAM_ERROR_DATA_LIMIT)}"
+    return MCPError(exc.code, f"{exc.message} [upstream jsonrpc error: {detail}]", exc.data)
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -432,7 +449,7 @@ class ProxyServer:
                     "Run check_mcp_status if the service looks unhealthy."
                 )
             _error_kind.set("upstream_error")
-            raise  # 其余上游 JSON-RPC 错误原样透传
+            raise _enrich_upstream_error(exc)
         except Exception as exc:  # 传输层故障 → 自包含的代理级错误
             reason = describe_error(exc)
             _error_kind.set("transport_failure")

@@ -227,6 +227,12 @@ __marimo__/
 # grep-mcp-tools index output (generated at startup; never commit)
 tools_index/
 
+# Local proxy config (upstream servers may carry credentials; never commit)
+/config.json
+
+# Call log output (real client call data; never commit)
+/call_log.jsonl
+
 # B04 agent harness transcripts (generated runs; keep the directory itself)
 tests/agent/transcripts/*
 !tests/agent/transcripts/.gitkeep

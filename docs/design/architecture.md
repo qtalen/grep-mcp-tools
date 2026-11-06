@@ -33,10 +33,16 @@ tools_index/<server>.jsonl（tmp+rename 原子替换, 强制 UTF-8, 一行一工
 读路径:
 search_mcp_tool(keywords) -->
   AND 全命中 1..阈值(默认30) --> 返回完整定义列表(每条含可复制 target;
-                                destructiveHint=true 条目带 [destructive] 标记)
-  AND=0, OR>0                --> OR 按命中词数排序, 返回样品(默认10条,可配,
-                                标注 partial match)
-  AND=0, OR=0                --> 服务名路标(仅 live 服务: 名+工具数; 有死者加
+                                destructiveHint=true 条目带 [destructive] 标记;
+                                参数逐行列出 名+类型+参数描述,描述折叠单行、
+                                完整渲染不截断——枚举/取值范围等约束随描述
+                                可见,一次搜索即可构造合法 invoke, D-34)
+  AND=0, OR>0 或片段>0       --> 整串 OR 样品(按命中词数排序, 标注 partial
+                                match) + 拆词片段补充(整串池未含的工具, 行尾
+                                标 [loose]; 整串池恒在前, 补充池按命中片段数
+                                降序、位置序; 样品合计 ≤ fallback_sample_size;
+                                D-36); 每条渲染同上
+  AND=0, OR=0, 片段=0        --> 服务名路标(仅 live 服务: 名+工具数; 有死者加
                                 一行 "(k unavailable -- run check_mcp_status)")
                                 + 用法提示; live=0 --> 警告语气 + 强指针
   命中 > 阈值                --> 不返回列表, 提示收窄(报命中数 N, 建议加词
@@ -51,7 +57,11 @@ check_mcp_status() --> 健康注册表快照(不主动探测重连):
 
 透传路径:
 invoke_this_tool(target, params) --> target 解析(见契约) -->
-  索引命中且上游活着 --> 参数原样透传, 返回值/错误原样透传
+  索引命中且上游活着 --> 参数原样透传, 返回值/错误原样透传; 上游 JSON-RPC
+                        错误(connection_closed 除外)重抛时 message 末尾追加
+                        "[upstream jsonrpc error: code=<code>, data=<json 摘要
+                        ≤500 码点>]"、code/data 原样保留——最差宿主只显示
+                        message 时也能自纠 (D-35)
   target 不存在/格式坏/服务不在 config --> 代理级错误(与上游错误可区分)
   服务在 config 但不可达/上游已挂     --> 代理级错误, 自包含原因(注册表)
 
@@ -108,13 +118,14 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - **JSONL 记录字段**：`server`、`name`、`title`、`description`、`inputSchema`、`annotations`（readOnlyHint/destructiveHint 等破坏性提示必须保留，下游靠它判断工具能否随便调）。`server` 字段兼职搜索的作用域关键词：服务名可与其他关键词组合，搜索即收窄到该服务内（不设独立作用域模式）。
 - **匹配域**：索引行**原始 JSON 整行文本**（真·grep；覆盖 server/name/title/description/inputSchema 参数名与参数描述等全部字段值）。服务名关键词只是"恰好命中 server 字段"，不设独立作用域模式。已知噪音：字段名与 schema 结构词（如 "string"、"name"）命中一切——接受（D-22）。
 - **匹配语义**：大小写不敏感、子串、非正则（正则元字符按字面处理）；多关键词 AND 优先，AND=0 时 OR 兜底排序（标注 partial match）；排序定死——**OR 主键=命中词数降序，同分并列按（服务文件名, 行号）；AND 下命中词数为常数 N，退化为纯（服务文件名, 行号）位置序**——保证确定性。
+- **拆词补充层（D-36）**：仅 AND=0 路径生效。关键词按 CJK/ASCII 连续段切分后再拆片段——CJK 段（U+4E00–U+9FFF）长度 ≥3 按 2-gram 滑窗（"概念板块"→概念/念板/板块）、长度 1–2 保留整段，ASCII 段按非字母数字边界（空格/`_`/`-`/`.`/`/`）与 camelCase 边界（小写/数字→大写）拆，片段长度 ≥2，全部关键词片段合并去重为集合；片段按大小写不敏感子串匹配索引行。整串命中池优先且排序不变；**补充池 = 片段命中 ∧ 不在整串 OR 命中全集（非样品）**，追加在后、行尾标 `[loose]`；两池合计 ≤ `fallback_sample_size`（整串命中数 ≥ 上限时补充层为 0 条）；补充池排序=命中片段数降序，同分按（服务文件名, 行号）。`total_matches` 与调用日志 `outcome.hits` 维持整串 OR 命中总数口径，补充条数只在响应文本另报。整串与片段皆空才进路标。`over_threshold` 只按 AND 整串命中数判定，不受片段影响；响应 `kind` 仍为 `partial`（D-32 词表不变）。
 - **0 工具上游**：握手成功但工具数为 0 → 不生成索引文件（若存在上一轮同名文件须删除），服务保留在清单中（显示 0 tools）。
 - **性能预算**：1000+ 工具索引搜索 <200ms；超量拒绝路径不做全量格式化、快速返回（B03 冒烟阈值断言）。
 - **日志**：默认只走 stderr。stdout 是 stdio 协议通道，零污染是生死线。唯一例外是 `--call-log` 显式开启的文件日志（见下条，默认关，永不触碰 stdout）。刷新轮纪律（B02）：正常轮零输出；轮内某上游重握手失败记一行（服务名+原因）；单轮异常（含轮尾 `_status.json` 写盘失败）记一行且刷新循环不死。
-- **调用日志（可选观测，默认关）**：argv `--call-log [path]` 开启；缺省路径 = config 同目录 `call_log.jsonl`，相对路径按 config 文件同目录解析（与 `index_dir` 同纪律）。append 单文件 JSONL，UTF-8（`ensure_ascii=False`），一行一 JSON 对象，不轮转。三类 `kind`：`startup`（进程启动：`version`/`pid`/`config_path`/`settings`/服务健康快照——日志自描述；**只记 config 路径，config 内容（含 `env`/`headers`）永不入日志**，vision 密钥边界不变）、`session`（下游连接握手——initialize 或新代 `server/discover`——会话分段；`protocolVersion` 尽力取、取不到记 null）、`call`（工具调用：`seq`/`ts`（ISO 8601 带本地偏移、毫秒）/`tool`/`args`（原始未归一化）/`duration_ms`/`is_error`/`error_kind`/`response_chars`/`response`；`search_mcp_tool` 另带结构化 `outcome`（分支 kind + 命中数）与 `targets`）。`error_kind` 九值：`invalid_target` / `server_not_configured` / `tool_not_in_index` / `server_unreachable` / `connection_closed` / `transport_failure` / `upstream_error` / `internal`（search/status 等非 invoke 路径的代理内部异常）/ `null`（成功；上游带内错误以 `is_error` 为准）。截断：search/status 响应全文；invoke 响应 4000 字符；三工具 `args` 按 `json.dumps(..., ensure_ascii=False)` 序列化后 8000 字符；`response_chars`/`args_chars` 恒写截断前总长；`args` 不归一化（保留 `null` vs `{}` 等模型行为信号）；`upstream_error` 重抛路径 `response` 记 `str(exc)`。写盘语义：开启时初始打开失败按 fail-fast 退出（与 config 错误同级，避免"以为在记实际没记"的假测试）；运行中写盘失败记一行 stderr（去重，不刷屏），绝不影响工具调用。开启时 stderr 一行 `call log enabled: <path>`。不记 tools/list 事件；被 SDK schema 拒绝的调用（未进入工具函数）不在日志内（首版接受）。注意：invoke 的 params/results 为上游业务数据原样落盘，仅限测试/诊断开启。
+- **调用日志（可选观测，默认关）**：argv `--call-log [path]` 开启；缺省路径 = config 同目录 `call_log.jsonl`，相对路径按 config 文件同目录解析（与 `index_dir` 同纪律）。append 单文件 JSONL，UTF-8（`ensure_ascii=False`），一行一 JSON 对象，不轮转。三类 `kind`：`startup`（进程启动：`version`/`pid`/`config_path`/`settings`/服务健康快照——日志自描述；**只记 config 路径，config 内容（含 `env`/`headers`）永不入日志**，vision 密钥边界不变）、`session`（下游连接握手——initialize 或新代 `server/discover`——会话分段；`protocolVersion` 尽力取、取不到记 null）、`call`（工具调用：`seq`/`ts`（ISO 8601 带本地偏移、毫秒）/`tool`/`args`（原始未归一化）/`duration_ms`/`is_error`/`error_kind`/`response_chars`/`response`；`search_mcp_tool` 另带结构化 `outcome`（分支 kind + 命中数）与 `targets`）。`error_kind` 九值：`invalid_target` / `server_not_configured` / `tool_not_in_index` / `server_unreachable` / `connection_closed` / `transport_failure` / `upstream_error` / `internal`（search/status 等非 invoke 路径的代理内部异常）/ `null`（成功；上游带内错误以 `is_error` 为准）。截断：search/status 响应全文；invoke 响应 4000 字符；三工具 `args` 按 `json.dumps(..., ensure_ascii=False)` 序列化后 8000 字符；`response_chars`/`args_chars` 恒写截断前总长；`args` 不归一化（保留 `null` vs `{}` 等模型行为信号）；`upstream_error` 重抛路径 `response` 记富化后的 `str(exc)`（含 code 与 data 摘要，见 D-35）。写盘语义：开启时初始打开失败按 fail-fast 退出（与 config 错误同级，避免"以为在记实际没记"的假测试）；运行中写盘失败记一行 stderr（去重，不刷屏），绝不影响工具调用。开启时 stderr 一行 `call log enabled: <path>`。不记 tools/list 事件；被 SDK schema 拒绝的调用（未进入工具函数）不在日志内（首版接受）。注意：invoke 的 params/results 为上游业务数据原样落盘，仅限测试/诊断开启。
 - **退出时序**（B02）：先 cancel 刷新循环并等待其结束，再逆序关闭全部上游连接——防刷新重握手与 teardown 竞态留下孤儿 stdio 进程。
 - **响应文本语言**：代理生成的所有提示/路标/用法文本用英文（LLM 通用语）；关键词按字面匹配索引原文，匹配逻辑语言无关——但索引内容为英文时，中文关键词不会命中英文描述（模型需自行把中文任务翻译成英文关键词）。服务级说明是用户/上游原文，可为非英文，原样引用、不翻译。
-- **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知两处会缩短批次、可能造成 `retrieval_miss`：超量拒绝（AND 命中 > `threshold` 时返回 0 条）与 OR 兜底只列前 `fallback_sample_size` 条；两者暂不改，待 B04 重判的归因数据评估。
+- **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知会缩短批次、可能造成 `retrieval_miss` 的截断：超量拒绝（AND 命中 > `threshold` 时返回 0 条）与 OR 兜底/拆词补充只列前 `fallback_sample_size` 条（D-36 的两池合计受同一上限约束）。**已知未覆盖的召回盲区**：AND 命中 > 0（`matches` 分支）时，措辞与关键词无交集的入口型工具（如名称→代码翻译器）会被 AND 排他性挡在批次外，拆词补充层不作用于该分支；待真实客户端新日志评估是否另立批次。
 
 ## 技术选型
 
@@ -143,3 +154,7 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - 2026-11-06 B07 落盘：注入面补服务级说明（config `description` 优先 / 上游 `instructions` 兜底，折叠单行、按码点截 160，签名含说明文本）；config 格式补可选 `description`；响应文本语言补"服务说明为用户/上游原文、可为非英文"；读路径收窄提示示例去夹具化（D-13/D-33）。
 - 2026-11-06 B07 归档回写：服务清单落地为多行 bullet（`- 名 (N tools): 说明`）；`ServerEntry.description` + `UpstreamConnection.instructions`（握手采集、停止/不可达清空、读失败 fail-soft）；`ProxyServer._live_servers()` config 优先；160 码点截断与签名共源；说明不入索引/搜索匹配域、不显示在 `Available services:` 路标。主 specs 同步 `tool-description` / `upstream-config`；e2e 82 例 `-n 4` 115.1s、全量 553 过 / 1 既有 `config.example` fallback 失败（已入开放项）。
 - 2026-11-06 B07 归档后更正（D-33）：服务级说明上限由 160 改为 500 码点（超出取前 497 + `...`）；已随 change `b07-description-500` 归档同步注入面契约、愿景 token 账与主 spec `tool-description`；e2e 82 例 `-n 4` 133.7s、全量单测 243 过 / 1 既有失败。
+- 2026-11-06 B08 落盘：读路径补参数描述渲染（逐行、折叠单行、完整渲染不截断——原 240 码点方案实施中作废，D-34）；透传路径补上游协议错误富化（message 追加 code/data 摘要、JSON-RPC 错误形态与错误码不变，D-35）；调用日志 `upstream_error` 条目同步为富化后的 `str(exc)`。三工具签名、settings 键表、stdout 零污染契约不变。
+- 2026-11-06 B08 归档回写：参数描述渲染落地为 `_render_params` 多行列表（`  params:` + 逐行 `- 名 (类型[, optional]) - 折叠描述`，不截断）；协议错误富化落地为 `_enrich_upstream_error`（重建同 code/data 的 `MCPError`，message 追加 `[upstream jsonrpc error: code=…, data=…]`，data 摘要截 500 码点）；`_clip` 仅供 data 摘要。主 specs 同步；unit 280 过 / 1 既有失败、e2e `-n 4` 85 例 126.78s。
+- 2026-11-06 B09 落盘：读路径 AND=0 分支新增拆词补充层（D-36）——CJK 2-gram / ASCII 边界拆片段、片段子串匹配、整串池优先、补充池 `[loose]` 标注、两池合计 ≤ `fallback_sample_size`、补充池按命中片段数降序；响应 `kind` 仍为 `partial`。真实日志证据：`[概念板块, 成分股]` 目标 `list_concept_hold_fund` 从未被召回（模型绕道行业工具）。AND=0 之外的召回盲区（`matches` 分支入口型工具）记入召回口径待评估项。
+- 2026-11-06 B09 归档回写：拆词补充层落地为 `search.py` 的 `_split_keyword` / `_split_camel_segment` / `_split_keywords` + AND=0 补充池；补充池 = 片段命中 ∧ 不在整串命中全集（非样品），`[loose]` 行尾且不进 target；`total_matches` 与调用日志 `outcome.hits` 维持整串口径，K=0 时 partial header 与旧版逐字一致。主 spec `tool-search` 拆为「OR 兜底与排序定死」+「拆词片段补充层」两条 requirement（原合并版超 500 字符校验线）。验证：单测 24 例、E2E 3 例、真实 31 查询重放（目标召回、showing 均值 ≈1.7/最大 10、2 个设计内 signpost→partial 翻转）；`validate --specs --strict` 8/8。

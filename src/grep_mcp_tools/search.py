@@ -188,14 +188,32 @@ def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchR
         matched = sum(1 for k in normalized if k in line)
         if matched:
             scored.append((matched, tool))
-    if scored:
+
+    # 拆词补充层（D-36）：只对 AND=0 路径生效；片段命中且不在整串 OR
+    # 命中全集（不是样品）的工具才进补充池。
+    loose_scored: list[tuple[int, IndexedTool]] = []
+    fragments = _split_keywords(keywords)
+    if fragments:
+        exact_targets = {tool.target for _count, tool in scored}
+        for tool, line in folded:
+            if tool.target in exact_targets:
+                continue
+            matched = sum(1 for fragment in fragments if fragment in line)
+            if matched:
+                loose_scored.append((matched, tool))
+        loose_scored.sort(key=lambda pair: (-pair[0], pair[1].server, pair[1].line_no))
+
+    if scored or loose_scored:
         scored.sort(key=lambda pair: (-pair[0], pair[1].server, pair[1].line_no))
         shown = scored[: ctx.fallback_sample_size]
+        remaining = ctx.fallback_sample_size - len(shown)
+        loose_shown = loose_scored[:remaining] if remaining > 0 else []
         return SearchResponse(
             kind="partial",
-            tools=tuple(tool for _count, tool in shown),
+            tools=tuple(tool for _count, tool in shown)
+            + tuple(tool for _count, tool in loose_shown),
             total_matches=len(scored),
-            text=_render_partial(shown, len(scored), normalized),
+            text=_render_partial(shown, len(scored), normalized, loose_shown),
         )
 
     return _signpost_response(normalized, ctx)
@@ -218,6 +236,100 @@ def _normalize_keywords(keywords: list[str] | tuple[str, ...]) -> list[str]:
     return normalized
 
 
+# ---------- 拆词补充层（D-36） ----------
+
+_CJK_MIN = 0x4E00
+_CJK_MAX = 0x9FFF
+
+
+def _is_cjk(ch: str) -> bool:
+    return _CJK_MIN <= ord(ch) <= _CJK_MAX
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    return ch.isascii() and ch.isalnum()
+
+
+def _split_keyword(keyword: str) -> tuple[str, ...]:
+    """把关键词拆成宽松匹配片段（保留大小写，供 camelCase 边界识别）。
+
+    先按 CJK/ASCII 连续段切分：CJK 段 ≥3 字取 2-gram、1-2 字保留整段；
+    ASCII 段按 camelCase 边界拆（非字母数字字符只作段边界）；片段长度 ≥2、
+    去重；等于整个关键词的片段不计（整串层已处理）。CJK 之外的非 ASCII
+    字符（emoji/标点）只作边界。
+    """
+    if not keyword:
+        return ()
+    folded_keyword = keyword.casefold()
+    pieces: list[str] = []
+    index = 0
+    length = len(keyword)
+    while index < length:
+        ch = keyword[index]
+        if _is_cjk(ch):
+            end = index
+            while end < length and _is_cjk(keyword[end]):
+                end += 1
+            segment = keyword[index:end]
+            if len(segment) >= 3:
+                pieces.extend(segment[pos : pos + 2] for pos in range(len(segment) - 1))
+            else:
+                pieces.append(segment)
+            index = end
+        elif _is_ascii_alnum(ch):
+            end = index
+            while end < length and _is_ascii_alnum(keyword[end]):
+                end += 1
+            pieces.extend(_split_camel_segment(keyword[index:end]))
+            index = end
+        else:
+            index += 1
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for piece in pieces:
+        if len(piece) < 2 or piece.casefold() == folded_keyword:
+            continue
+        folded = piece.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        out.append(piece)
+    return tuple(out)
+
+
+def _split_camel_segment(segment: str) -> list[str]:
+    """ASCII 连续段内按 camelCase 边界（小写/数字→大写）再拆。"""
+    parts: list[str] = []
+    start = 0
+    for pos in range(1, len(segment)):
+        prev, cur = segment[pos - 1], segment[pos]
+        if (prev.islower() or prev.isdigit()) and cur.isupper():
+            parts.append(segment[start:pos])
+            start = pos
+    parts.append(segment[start:])
+    return [part for part in parts if part]
+
+
+def _split_keywords(keywords: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """全部关键词的片段合并去重（casefold 用于匹配）；空片段不参与。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for keyword in keywords:
+        if not isinstance(keyword, str):
+            continue
+        stripped = keyword.strip()
+        if not stripped:
+            continue
+        for piece in _split_keyword(stripped):
+            folded = piece.casefold()
+            if folded in seen:
+                continue
+            seen.add(folded)
+            out.append(folded)
+    return tuple(out)
+
+
 # ---------- response builders ----------
 
 
@@ -228,15 +340,22 @@ def _render_matches(tools: list[IndexedTool], keywords: list[str]) -> str:
 
 
 def _render_partial(
-    shown: list[tuple[int, IndexedTool]], total: int, keywords: list[str]
+    shown: list[tuple[int, IndexedTool]],
+    total: int,
+    keywords: list[str],
+    loose_shown: list[tuple[int, IndexedTool]] | tuple = (),
 ) -> str:
     header = (
         f"Partial match: no tool matched all keywords [{', '.join(keywords)}]. "
         f"Showing {len(shown)} of {total} tools matching at least one keyword, "
-        "sorted by match count (best first):"
     )
-    body = "\n\n".join(_render_tool(tool) for _count, tool in shown)
-    return f"{header}\n\n{body}"
+    if loose_shown:
+        noun = "match" if len(loose_shown) == 1 else "matches"
+        header += f"plus {len(loose_shown)} loose fragment {noun}, "
+    header += "sorted by match count (best first):"
+    body_parts = [_render_tool(tool) for _count, tool in shown]
+    body_parts += [_render_tool(tool, loose=True) for _count, tool in loose_shown]
+    return f"{header}\n\n" + "\n\n".join(body_parts)
 
 
 def _over_threshold_response(
@@ -306,12 +425,23 @@ def _render_service_list(ctx: SearchContext) -> str:
 # ---------- tool rendering ----------
 
 
-def _render_tool(tool: IndexedTool) -> str:
+def _clip(text: str, limit: int) -> str:
+    """按 Unicode 码点截断；超长以 ``...`` 收尾（limit<4 装不下省略号，直接截断）。"""
+    if len(text) <= limit:
+        return text
+    if limit < 4:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def _render_tool(tool: IndexedTool, *, loose: bool = False) -> str:
     target = tool.target
     if tool.is_destructive:
         target += " [destructive]"
     description = " ".join((tool.description or "").split())
     head = f"{target} - {description}" if description else target
+    if loose:
+        head += " [loose]"
     return f"{head}\n  {_render_params(tool)}"
 
 
@@ -321,13 +451,17 @@ def _render_params(tool: IndexedTool) -> str:
     if not isinstance(properties, dict) or not properties:
         return "params: none"
     required = set(schema.get("required") or ())
-    parts: list[str] = []
+    lines: list[str] = []
     for name, prop in properties.items():
         prop = prop if isinstance(prop, dict) else {}
         type_repr = _type_repr(prop)
         optional = "" if name in required else ", optional"
-        parts.append(f"{name} ({type_repr}{optional})")
-    return "params: " + ", ".join(parts)
+        description = " ".join(str(prop.get("description") or "").split())
+        line = f"  - {name} ({type_repr}{optional})"
+        if description:
+            line += f" - {description}"
+        lines.append(line)
+    return "params:\n" + "\n".join(lines)
 
 
 def _type_repr(prop: dict) -> str:

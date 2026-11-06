@@ -4,6 +4,7 @@
 定义 `invoke_this_tool` 的透传语义：target 命名空间解析、参数与返回值原样透传、错误两分（代理级 vs 上游级）、同一上游串行化。代理不是语义审查者，也不是性能瓶颈。
 
 ## Requirements
+
 ### Requirement: target 命名空间与解析
 
 target SHALL 为 `server__tool` 形态（如 `hr__get_employee`），解析规则为从首个 `__` 切分——左侧为服务名，右侧整体为工具名（工具名自身可含 `__`）；服务名不得含 `__` 由 config 校验（显式 `__` 禁令）保证。搜索结果每条给出可原样复制的 target，agent 无需也不应手工拼接。
@@ -25,7 +26,7 @@ target SHALL 为 `server__tool` 形态（如 `hr__get_employee`），解析规�
 
 ### Requirement: 透传黄金律
 
-参数 SHALL 原样透传给上游（空对象、多余键、深嵌套结构均交上游自行校验，代理不拦截）；上游返回值与错误 SHALL 原样透传给下游——不截断、不设代理级超时、不净化内容。
+参数 SHALL 原样透传给上游（空对象、多余键、深嵌套结构均交上游自行校验，代理不拦截）；上游返回值 SHALL 原样透传给下游——不截断、不设代理级超时、不净化内容。上游 JSON-RPC 错误（连接已关闭除外）SHALL 保持错误码与 data 原样、错误形态不变，message 末尾追加自描述摘要 `[upstream jsonrpc error: code=<code>, data=<json 摘要>]`（data 缺失时省略 data 段；摘要按 Unicode 码点截 500，超出取前 497 + `...`）；上游带内错误结果（`is_error=true`）SHALL 原样透传。
 
 #### Scenario: 正常调用透传
 
@@ -35,7 +36,17 @@ target SHALL 为 `server__tool` 形态（如 `hr__get_employee`），解析规�
 #### Scenario: 上游错误原样
 
 - **WHEN** 上游工具抛错（如 boom 工具）
-- **THEN** 下游收到的错误为上游错误原样，与代理级错误可区分
+- **THEN** 下游收到的错误为上游错误原样（带内错误结果不变；协议错误保留 code/data 与错误形态，仅 message 富化），与代理级错误可区分
+
+#### Scenario: 上游协议错误自描述
+
+- **WHEN** 上游以 JSON-RPC 错误拒绝调用（code=-32000、message 为通用文案、data 含诊断信息）
+- **THEN** 下游收到的仍是 JSON-RPC 错误且 code/data 与上游一致，message 末尾追加 `[upstream jsonrpc error: code=-32000, data=<摘要>]`，最差宿主只显示 message 时也能判断错误性质
+
+#### Scenario: 协议错误无 data
+
+- **WHEN** 上游 JSON-RPC 错误不带 data
+- **THEN** 富化摘要只含 `code=<code>` 段，不输出空 data 占位
 
 #### Scenario: 100KB 大响应不截断
 

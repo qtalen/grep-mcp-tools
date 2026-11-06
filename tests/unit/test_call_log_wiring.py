@@ -283,6 +283,9 @@ async def test_upstream_error_kind_and_str_exc(tmp_path: Path) -> None:
     record = log.calls[-1]
     assert record["error_kind"] == "upstream_error"
     assert "upstream boom" in record["response"]
+    assert "upstream jsonrpc error" in record["response"]
+    assert "code=-32603" in record["response"]
+    assert "data=" not in record["response"]
 
 
 async def test_connection_closed_kind(tmp_path: Path) -> None:

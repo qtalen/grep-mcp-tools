@@ -649,7 +649,8 @@ def _search(result: str) -> dict:
 _HIT_T1 = (
     "1 tool(s) matched [leave]:\n\n"
     "hr__get_leave_balance - Query the remaining annual leave balance\n"
-    "  params: employee_id (string)"
+    "  params:\n"
+    "  - employee_id (string)"
 )
 
 _NO_HIT = "No tools matched [zzz].\n\nAvailable services:\n- hr: 8 tools"

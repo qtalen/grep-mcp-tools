@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import sys
+import time
+from contextvars import ContextVar
+from dataclasses import asdict
 from pathlib import Path
-from typing import Mapping, Protocol
+from typing import Any, Mapping, Protocol
 
 from mcp import MCPError
 from mcp.server import MCPServer
@@ -19,6 +23,8 @@ from mcp.server.subscriptions import InMemorySubscriptionBus, ToolsListChanged
 from mcp.types import CallToolResult, TextContent
 from mcp_types import CONNECTION_CLOSED
 
+from grep_mcp_tools import __version__
+from grep_mcp_tools.calllog import CALL_RESPONSE_LIMIT, CallLog
 from grep_mcp_tools.config import Config
 from grep_mcp_tools.health import HealthRegistry, emit_startup_summary, write_status_json
 from grep_mcp_tools.index import (
@@ -30,6 +36,7 @@ from grep_mcp_tools.index import (
 from grep_mcp_tools.search import (
     SearchContext,
     LiveServer,
+    SearchResponse,
     render_search_description,
     roster_signature,
     search,
@@ -100,6 +107,48 @@ def _proxy_error(message: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
 
+# ---------- 调用日志（可选观测，默认关） ----------
+#
+# invoke() 在产生错误的代码分支处标注类别；包装层读取。用 contextvar 而非
+# 实例属性：跨上游并发 invoke 的 await 交错会让实例属性串号（B06 design）。
+
+_error_kind: ContextVar[str | None] = ContextVar("grep_mcp_tools_error_kind", default=None)
+
+
+def _elapsed_ms(started: float) -> int:
+    return int(round((time.perf_counter() - started) * 1000))
+
+
+async def _maybe_await(value: Any) -> Any:
+    """同步/异步 callable 统一（status_text 是同步纯函数）。"""
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+def _search_fields(response: SearchResponse) -> dict:
+    return {
+        "response": response.text,
+        "is_error": False,
+        "outcome": {"branch": response.kind, "hits": response.total_matches},
+        "targets": [tool.target for tool in response.tools],
+    }
+
+
+def _invoke_fields(result: CallToolResult) -> dict:
+    parts: list[str] = []
+    for item in result.content or ():
+        if getattr(item, "type", None) == "text":
+            parts.append(str(getattr(item, "text", "")))
+        else:
+            parts.append(f"[{getattr(item, 'type', 'unknown')}]")
+    return {"response": "\n".join(parts), "is_error": bool(result.is_error)}
+
+
+def _status_fields(text: str) -> dict:
+    return {"response": text, "is_error": False}
+
+
 class _SessionCapture:
     """旧代线（initialize 握手）：middleware 捕获首个下游请求的 session。
 
@@ -107,13 +156,35 @@ class _SessionCapture:
     下游请求即可拿到 session 句柄，供签名变化时 send_tool_list_changed。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, call_log: CallLog | None = None) -> None:
         self.session = None
+        self.call_log = call_log
 
     async def __call__(self, ctx, call_next):
         if self.session is None and getattr(ctx, "session", None) is not None:
             self.session = ctx.session
+        if self.call_log is not None and getattr(ctx, "method", None) in {
+            "initialize",
+            "server/discover",
+        }:
+            await self.call_log.session(_session_protocol(ctx))
         return await call_next(ctx)
+
+
+def _session_protocol(ctx) -> str | None:
+    """握手协议版本：旧代 initialize 在 params；新代 discover 在 _meta。"""
+    params = getattr(ctx, "params", None)
+    if isinstance(params, Mapping):
+        value = params.get("protocolVersion")
+        if isinstance(value, str):
+            return value
+        meta = params.get("_meta")
+        if isinstance(meta, Mapping):
+            value = meta.get("io.modelcontextprotocol/protocolVersion")
+            if isinstance(value, str):
+                return value
+    value = getattr(ctx, "protocol_version", None)
+    return value if isinstance(value, str) else None
 
 
 def _advertise_tools_list_changed(mcp: MCPServer) -> None:
@@ -143,17 +214,19 @@ class ProxyServer:
         registry: HealthRegistry,
         connections: Mapping[str, Upstream],
         index_root: Path | None = None,
+        call_log: CallLog | None = None,
     ) -> None:
         self.config = config
         self.registry = registry
         self.connections: dict[str, Upstream] = dict(connections)
         self.index_root = Path(index_root) if index_root is not None else config.index_root()
+        self.call_log = call_log
         self._known_tools = self._load_known_tools()
         self._roster_signature = self._current_roster_signature()
         # list_changed 双线（D-25）：旧代 middleware 捕获 session；
         # 新代向注入的 SubscriptionBus publish（自建实例以持引用）。
         self.bus = InMemorySubscriptionBus()
-        self._session_capture = _SessionCapture()
+        self._session_capture = _SessionCapture(self.call_log)
         self.mcp = MCPServer(
             "grep-mcp-tools",
             middleware=[self._session_capture],
@@ -172,18 +245,82 @@ class ProxyServer:
         async def invoke_this_tool(target: str, params: dict | None = None):
             # 无返回注解：不发布 output schema，让 CallToolResult 原样透传
             # （spike A 实证：convert_result 对 CallToolResult 直接 return）。
-            return await self.invoke(target, params)
+            return await self._observe(
+                "invoke_this_tool",
+                {"target": target, "params": params},
+                lambda: self.invoke(target, params),
+                _invoke_fields,
+                response_limit=CALL_RESPONSE_LIMIT,
+            )
 
         @mcp.tool(description=STATUS_DESCRIPTION)
         async def check_mcp_status() -> str:
-            return status_text(self.registry)
+            return await self._observe(
+                "check_mcp_status",
+                {},
+                lambda: status_text(self.registry),
+                _status_fields,
+            )
 
     def _register_search_tool(self, description: str) -> None:
         """注册 search_mcp_tool（构造时与签名变化重注册共用一个入口）。"""
 
         @self.mcp.tool(description=description)
         async def search_mcp_tool(keywords: list[str]) -> str:
-            return await self.search(keywords)
+            response = await self._observe(
+                "search_mcp_tool",
+                {"keywords": keywords},
+                lambda: self.search(keywords),
+                _search_fields,
+            )
+            return response.text
+
+    async def _observe(
+        self,
+        tool: str,
+        args: dict,
+        call,
+        extract,
+        *,
+        response_limit: int | None = None,
+    ) -> Any:
+        """观测包装：计时 → 调用 → 落一行 call → 原样返回/传播。
+
+        关闭日志时零路径开销；异常路径先记录再原样抛出；invoke 的
+        error_kind 由分支内 contextvar 标注，未标注一律归 internal。
+        """
+        if self.call_log is None:
+            return await _maybe_await(call())
+
+        started = time.perf_counter()
+        token = _error_kind.set(None)
+        try:
+            value = await _maybe_await(call())
+        except Exception as exc:
+            kind = _error_kind.get() or "internal"
+            await self.call_log.call(
+                tool=tool,
+                args=args,
+                duration_ms=_elapsed_ms(started),
+                response=str(exc),
+                is_error=True,
+                error_kind=kind,
+                response_limit=response_limit,
+            )
+            raise
+        else:
+            fields = dict(extract(value))
+            fields.setdefault("error_kind", _error_kind.get())
+            await self.call_log.call(
+                tool=tool,
+                args=args,
+                duration_ms=_elapsed_ms(started),
+                response_limit=response_limit,
+                **fields,
+            )
+            return value
+        finally:
+            _error_kind.reset(token)
 
     # ---------- description 注入面 ----------
 
@@ -205,7 +342,7 @@ class ProxyServer:
 
     # ---------- 搜索 ----------
 
-    async def search(self, keywords: list[str]) -> str:
+    async def search(self, keywords: list[str]) -> SearchResponse:
         live = self.registry.live_servers()
         tools = load_live_tools([server.name for server in live], self.index_root)
         context = SearchContext(
@@ -215,18 +352,20 @@ class ProxyServer:
             threshold=self.config.settings.threshold,
             fallback_sample_size=self.config.settings.fallback_sample_size,
         )
-        return search(keywords, context).text
+        return search(keywords, context)
 
     # ---------- 透传 ----------
 
     async def invoke(self, target: str, params: dict | None = None) -> CallToolResult:
         if "__" not in target:
+            _error_kind.set("invalid_target")
             return _proxy_error(
                 f"Proxy error: invalid target {target!r} - expected 'server__tool'. "
                 "Copy an exact target from search_mcp_tool results."
             )
         server_name, tool_name = target.split("__", 1)
         if not server_name or not tool_name:
+            _error_kind.set("invalid_target")
             return _proxy_error(
                 f"Proxy error: invalid target {target!r} - expected 'server__tool'. "
                 "Copy an exact target from search_mcp_tool results."
@@ -234,6 +373,7 @@ class ProxyServer:
 
         entry = self.config.servers.get(server_name)
         if entry is None:
+            _error_kind.set("server_not_configured")
             return _proxy_error(
                 f"Proxy error: server {server_name!r} is not configured. "
                 "Copy an exact target from search_mcp_tool results."
@@ -246,6 +386,7 @@ class ProxyServer:
             return self._unreachable_error(server_name)
 
         if tool_name not in self._known_tools.get(server_name, set()):
+            _error_kind.set("tool_not_in_index")
             return _proxy_error(
                 f"Proxy error: tool {tool_name!r} does not exist on server "
                 f"{server_name!r}. Run search_mcp_tool to find the right target."
@@ -263,13 +404,16 @@ class ProxyServer:
             if str(exc.code) == str(CONNECTION_CLOSED):
                 # 连接已死（进程退出/传输关闭）不是上游业务错误——
                 # 注册表翻转前的窗口里报代理级错误自包含原因（下轮自愈）。
+                _error_kind.set("connection_closed")
                 return _proxy_error(
                     f"Proxy error: call to {target!r} failed: {describe_error(exc)}. "
                     "Run check_mcp_status if the service looks unhealthy."
                 )
+            _error_kind.set("upstream_error")
             raise  # 其余上游 JSON-RPC 错误原样透传
         except Exception as exc:  # 传输层故障 → 自包含的代理级错误
             reason = describe_error(exc)
+            _error_kind.set("transport_failure")
             return _proxy_error(
                 f"Proxy error: call to {target!r} failed: {reason}. "
                 "Run check_mcp_status if the service looks unhealthy."
@@ -277,6 +421,7 @@ class ProxyServer:
 
     def _unreachable_error(self, server_name: str) -> CallToolResult:
         """config 内但不可达：原因自注册表（自包含），与其他错误可区分。"""
+        _error_kind.set("server_unreachable")
         health = self.registry.get(server_name)
         reason = health.reason if health is not None and health.reason else "not connected"
         return _proxy_error(
@@ -338,7 +483,7 @@ class ProxyServer:
         return known
 
 
-async def run_proxy(config: Config) -> None:
+async def run_proxy(config: Config, call_log: CallLog | None = None) -> None:
     """完整启动编排：急切握手 → 健康快照/摘要 → 下游 stdio 服务 → 逆序回收。
 
     启动握手轮同步 await（急切契约：应答 initialize 前索引落盘）；随后起
@@ -350,8 +495,16 @@ async def run_proxy(config: Config) -> None:
     refresh_task: asyncio.Task | None = None
     try:
         write_status_json(registry, config.index_root())
+        if call_log is not None:
+            # startup 自描述一行（append 模式下按进程分段）；只记 config 路径。
+            call_log.startup(
+                version=__version__,
+                config_path=config.config_path,
+                settings=asdict(config.settings),
+                servers=registry.snapshot()["servers"],
+            )
         emit_startup_summary(registry)
-        proxy = ProxyServer(config, registry, connections)
+        proxy = ProxyServer(config, registry, connections, call_log=call_log)
         refresh_task = asyncio.create_task(
             run_refresh_loop(proxy, config, registry, connections)
         )

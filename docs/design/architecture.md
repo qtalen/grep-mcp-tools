@@ -66,6 +66,12 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
       SubscriptionBus publish ToolsListChanged (D-25)。
     通知为尽力而为: 宿主不响应时 description 停在启动快照,
     由搜索路标 / check_mcp_status 兜底
+
+调用日志(可选观测, 默认关, argv --call-log [path]):
+  三工具入口(搜索/透传/健康) --> 一行 JSONL(startup/session/call) --> 文件
+  唯一的过程事件日志(索引 JSONL 与 _status.json 快照是数据产物, 不属此列);
+  永不触碰 stdout; 开启时打开失败→fail-fast 退出;
+  运行期写盘失败只记一行 stderr, 不影响任何工具调用
 ```
 
 ### 连接模型
@@ -82,7 +88,7 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 
 - **工具签名**：`search_mcp_tool(keywords: string[])`；`invoke_this_tool(target: string, params: object)`；`check_mcp_status()`（无参，返回健康注册表快照，见"健康通道"）。params 为自由 JSON 对象（schema 主体为 `object`；缺省/`null` 在代理内部归一为 `{}`），无参工具可传空对象或缺省；一次只调用一个工具。
 - **target 命名空间**：`server__tool`（如 `hr__get_employee`）。解析规则：**从首个 `__` 切分**——左侧为服务名，右侧整体为工具名；config 校验强制服务名不得含 `__`（fail-fast），工具名可含 `__` 不受影响。搜索结果每条给出可原样复制的 target 串，agent 永远不手工拼。
-- **config 格式**：与 Claude Code 的 mcpServers 同形（stdio 型 `command/args/env`；HTTP 型 `url/headers`，其中 `"type": "sse"` 表示旧式 HTTP+SSE 传输，缺省为 Streamable HTTP）。**fail-fast 校验清单**：非法 JSON / 缺 `mcpServers` 键 / 重复服务名（大小写不敏感——Windows 文件系统下 hr 与 HR 会写同一个索引文件）/ 字段类型错 / 未知 settings 键（拼写保护）；服务名白名单 `^[A-Za-z0-9_-]+$`（路径安全）+ 显式禁止 `__`（白名单字符类允许单个下划线，不覆盖双下划线，实现必须另检）；传输消歧——`command` 与 `url` 并存或全无、`type` 非法值（合法值：缺省 / `http` / `sse` / `stdio`）、`url` 非 `http(s)://`、`"type": "sse"` 配 `command`，均报错；settings 整数键必须 ≥ 1。空配置语义：**缺 `mcpServers` 键 → fail-fast 报错；`mcpServers` 为空对象 `{}` → 合法启动**，description 提示无上游。配置入口为 argv 参数 `--config <path>`；文件按 UTF-8 读取（容忍 BOM）。
+- **config 格式**：与 Claude Code 的 mcpServers 同形（stdio 型 `command/args/env`；HTTP 型 `url/headers`，其中 `"type": "sse"` 表示旧式 HTTP+SSE 传输，缺省为 Streamable HTTP）。**fail-fast 校验清单**：非法 JSON / 缺 `mcpServers` 键 / 重复服务名（大小写不敏感——Windows 文件系统下 hr 与 HR 会写同一个索引文件）/ 字段类型错 / 未知 settings 键（拼写保护）；服务名白名单 `^[A-Za-z0-9_-]+$`（路径安全）+ 显式禁止 `__`（白名单字符类允许单个下划线，不覆盖双下划线，实现必须另检）；传输消歧——`command` 与 `url` 并存或全无、`type` 非法值（合法值：缺省 / `http` / `sse` / `stdio`）、`url` 非 `http(s)://`、`"type": "sse"` 配 `command`，均报错；settings 整数键必须 ≥ 1。空配置语义：**缺 `mcpServers` 键 → fail-fast 报错；`mcpServers` 为空对象 `{}` → 合法启动**，description 提示无上游。配置入口为 argv 参数 `--config <path>`；可选观测开关 `--call-log [path]`（见『调用日志』，默认关）；文件按 UTF-8 读取（容忍 BOM）。
 - **settings 完整键表**（唯一来源，批次文档只引用不重写）：
 
 | 键 | 类型 | 默认 | 说明 |
@@ -99,7 +105,8 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - **匹配语义**：大小写不敏感、子串、非正则（正则元字符按字面处理）；多关键词 AND 优先，AND=0 时 OR 兜底排序（标注 partial match）；排序定死——**OR 主键=命中词数降序，同分并列按（服务文件名, 行号）；AND 下命中词数为常数 N，退化为纯（服务文件名, 行号）位置序**——保证确定性。
 - **0 工具上游**：握手成功但工具数为 0 → 不生成索引文件（若存在上一轮同名文件须删除），服务保留在清单中（显示 0 tools）。
 - **性能预算**：1000+ 工具索引搜索 <200ms；超量拒绝路径不做全量格式化、快速返回（B03 冒烟阈值断言）。
-- **日志**：只走 stderr。stdout 是 stdio 协议通道，零污染是生死线。刷新轮纪律（B02）：正常轮零输出；轮内某上游重握手失败记一行（服务名+原因）；单轮异常（含轮尾 `_status.json` 写盘失败）记一行且刷新循环不死。
+- **日志**：默认只走 stderr。stdout 是 stdio 协议通道，零污染是生死线。唯一例外是 `--call-log` 显式开启的文件日志（见下条，默认关，永不触碰 stdout）。刷新轮纪律（B02）：正常轮零输出；轮内某上游重握手失败记一行（服务名+原因）；单轮异常（含轮尾 `_status.json` 写盘失败）记一行且刷新循环不死。
+- **调用日志（可选观测，默认关）**：argv `--call-log [path]` 开启；缺省路径 = config 同目录 `call_log.jsonl`，相对路径按 config 文件同目录解析（与 `index_dir` 同纪律）。append 单文件 JSONL，UTF-8（`ensure_ascii=False`），一行一 JSON 对象，不轮转。三类 `kind`：`startup`（进程启动：`version`/`pid`/`config_path`/`settings`/服务健康快照——日志自描述；**只记 config 路径，config 内容（含 `env`/`headers`）永不入日志**，vision 密钥边界不变）、`session`（下游连接握手——initialize 或新代 `server/discover`——会话分段；`protocolVersion` 尽力取、取不到记 null）、`call`（工具调用：`seq`/`ts`（ISO 8601 带本地偏移、毫秒）/`tool`/`args`（原始未归一化）/`duration_ms`/`is_error`/`error_kind`/`response_chars`/`response`；`search_mcp_tool` 另带结构化 `outcome`（分支 kind + 命中数）与 `targets`）。`error_kind` 九值：`invalid_target` / `server_not_configured` / `tool_not_in_index` / `server_unreachable` / `connection_closed` / `transport_failure` / `upstream_error` / `internal`（search/status 等非 invoke 路径的代理内部异常）/ `null`（成功；上游带内错误以 `is_error` 为准）。截断：search/status 响应全文；invoke 响应 4000 字符；三工具 `args` 按 `json.dumps(..., ensure_ascii=False)` 序列化后 8000 字符；`response_chars`/`args_chars` 恒写截断前总长；`args` 不归一化（保留 `null` vs `{}` 等模型行为信号）；`upstream_error` 重抛路径 `response` 记 `str(exc)`。写盘语义：开启时初始打开失败按 fail-fast 退出（与 config 错误同级，避免"以为在记实际没记"的假测试）；运行中写盘失败记一行 stderr（去重，不刷屏），绝不影响工具调用。开启时 stderr 一行 `call log enabled: <path>`。不记 tools/list 事件；被 SDK schema 拒绝的调用（未进入工具函数）不在日志内（首版接受）。注意：invoke 的 params/results 为上游业务数据原样落盘，仅限测试/诊断开启。
 - **退出时序**（B02）：先 cancel 刷新循环并等待其结束，再逆序关闭全部上游连接——防刷新重握手与 teardown 竞态留下孤儿 stdio 进程。
 - **响应文本语言**：代理生成的所有提示/路标/用法文本用英文（LLM 通用语）；关键词按字面匹配索引原文，匹配逻辑语言无关——但索引内容为英文时，中文关键词不会命中英文描述（模型需自行把中文任务翻译成英文关键词）。
 - **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知两处会缩短批次、可能造成 `retrieval_miss`：超量拒绝（AND 命中 > `threshold` 时返回 0 条）与 OR 兜底只列前 `fallback_sample_size` 条；两者暂不改，待 B04 重判的归因数据评估。
@@ -126,3 +133,5 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - 2026-11-05 B04 归档回写：测试台落地于 `tests/agent/`（四臂：代理 3 工具 / 直挂 71 工具 / 关注入 / 关路标；判分与报告是 transcript 纯函数；常驻 token 用 API `prompt_tokens` 差值隔离测量并落盘 `resident.json`）。测试台模型改为只读项目根 `.env`（不读进程环境变量，`python-dotenv`）。实测（D-29 主口径）：代理 25/30 vs 直挂 26/30（差 −1，M2 达标）、自发现 100%、常驻缩减 87.8%；严格口径对照 21/30 vs 25/30（差 −4）。产品契约无变化（`skip_specs`）。（D-30 修订后 M2 待重判，见下条）
 - 2026-11-05 召回口径回写（D-30）：测试台判分改为召回/选择/体积三层，召回判定看 `search_mcp_tool` 返回批次而非"是否精确调用"；失败归因 `retrieval_miss` / `selection_error` / `task_invalid` / `gave_up`。搜索节补召回口径与两处已知截断风险（超量拒绝、OR 兜底 10 条）；中文关键词表述更正为"索引英文时中文词不命中，需模型自行翻译"。产品代码与契约不变。
 - 2026-11-05 D-30 实施回写：判分三层落到 `tests/agent/`（`Verdict` 增 `recall_hit`/`search_chars`/`search_calls`/`failure_kind`；metrics 增召回率/搜索体积/归因；report 增 M2 四条与归因表；`run.py` 增 `--force`，`resident.json` 持久化 `full_index_chars`）。实测 M2 未达成：选择差 −6（a 23/30 vs b 29/30），召回 100%、体积达标；t2 失败均为跨服务只读探索。产品契约与 `src/` 无变化。
+- 2026-11-06 B06 落盘：新增调用日志可选观测面（argv `--call-log`，默认关；JSONL 三类 kind；error_kind 九值（含 internal）；invoke response 截 4000、args 截 8000；startup 只记 config 路径；启动打开失败 fail-fast、运行写盘失败 fail-soft）。裁决 D-31（开关挂 argv，不挂工具参数）、D-32（记录格式与词表对齐）。三工具签名、settings 键表、stdout 零污染契约均不变。
+- 2026-11-06 B06 归档回写：调用日志落地（`calllog.py` + `--call-log`；session 覆盖 initialize/server-discover；search/status 全文、invoke 4000、args 8000；contextvar 源头标注 error_kind）。主 specs 新增 `call-log` capability；e2e 78 例复跑 115.9s、新增单测 33 例全绿（全量 516 过 / 1 失败为工作区未提交的 `config.example.json` 改动，与本批无关）。

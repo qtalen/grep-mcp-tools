@@ -94,10 +94,12 @@ class ProxyProcess:
         config_path: Path,
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
+        extra_args: list[str] | None = None,
     ) -> None:
         self.config_path = Path(config_path)
         self.cwd = cwd
         self.env = env
+        self.extra_args = list(extra_args or [])
         self.proc: subprocess.Popen | None = None
         self.stderr_lines: list[str] = []
         self._threads: list[threading.Thread] = []
@@ -119,6 +121,7 @@ class ProxyProcess:
                 "grep_mcp_tools",
                 "--config",
                 str(self.config_path),
+                *self.extra_args,
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

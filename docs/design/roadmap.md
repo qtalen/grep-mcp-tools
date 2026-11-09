@@ -1,5 +1,7 @@
 # 路线图（三个账本）
 
+> 行数红线：150 行（触线即减法，见 product-design-bible skill 写作纪律 7）。
+
 ## 里程碑表
 
 | 里程碑 | 定义 | 判据 | 状态 |
@@ -24,29 +26,29 @@
 | [B09 拆词召回补充](batches/B09-split-keyword-recall.md) | AND=0 分支补关键词拆片段匹配（中文 2-gram / ASCII 边界），补充条目 `[loose]` 标注 | 功能批 | ✅ 已归档 2026-11-06 | B02（读路径）/ B08（同文件，须先完成） |
 | [B05 发布](batches/B05-release-pypi.md) | PyPI 公共包 0.1.0 | 功能批 | ⬜ 未开工 | B03（B04 结果可引述） |
 
-## 开放项与遗留总账（已立项想法 + 待修遗留）
+## 开放项与遗留总账（会醒的东西：🔴 已触发 / 💤 睡眠 / ✅ 关闭）
 
-| 项 | 说明 | 状态 |
-|---|---|---|
-| 公司内部 PyPI 镜像切换 | 若公司建 devpi/nexus 镜像，分发从公共 PyPI 切内部源，一行配置 | 💤 待外部条件 |
-| 多模型矩阵 | 强/弱模型各跑一轮 agent 套件，摸清产品赌注的模型边界；B04 已给出弱模型基线数据，M2 重判达成后可启动 | 💤 待启动（待 M2 重判） |
-| B04 遗留：探索性调用判分偏严 | 判分"无其他上游工具调用"把代理臂的合理核实/探索（t2 先调 `audit__list_audit_events`、t3 调 `itops__region_capacity`、t6 调 docs 干扰项）判为失败；严格口径的 −4 差距主要源于此 | ✅ 已裁决 D-29（2026-11-05；现按 D-30 待重判，严格口径保留对照） |
-| B04 观察：t2 词汇失配 | 旧任务与上游能力不匹配已修订（"审计日志保留多久"，上游 400 days）。重跑后召回 5/5、a 1/5 vs b 4/5；a 的 5 个失败全部是跨服务 docs 探索，目标 `audit__audit_trail_retention` 均已正确调用 | ✅ 已重跑（结论见"跨服务只读探索"项） |
-| B04 判分：跨服务只读探索 | t2 重跑中 a/c/d 的失败几乎全部是额外调用 `docs__search_docs`/`docs__list_documents` 后仍正确调用目标；D-30 继承 D-29 的"跨服务即失败"把它判为选择失败。是否允许"目标已正确调用 + 额外跨服务只读探索"通过，待裁决 | 🔴 待裁决（B06 调用日志可提供真实客户端证据） |
-| B06 观测盲区 | 被 SDK schema 拒绝的调用（未进工具函数）与 tools/list 事件不进调用日志；需要时改 middleware 挂点或加事件 | 💤 首版接受 |
-| E2E 并发抖动观察 | `test_all_healthy_status_has_no_warning` 在 `-n 4` 下曾偶发握手竞争失败一次（2026-11-06 B06 复跑出现；B08 全量复跑再次出现，表现为 `test_case_insensitive_three_forms` / `test_description_lists_live_services` 共享 fixture 超时，单独复跑均通过）；未定位、未改测试 | 💤 待观察 |
-| 召回失败归因：超量拒绝 / OR 截断 | 重判后 a 臂 `retrieval_miss` = 0（25/25 召回成功），未触发"占比 ≥50% 或致召回 gate 不达标"的改动条件；真实客户端日志催生 D-36 拆词补充层（B09） | ✅ 已关闭（2026-11-05；2026-11-06 由 B09 追加缓解） |
-| 召回盲区：`matches` 分支入口型工具 | AND 命中 > 0 时，措辞与关键词无交集的入口型工具（如名称→代码翻译器 `search`）被 AND 排他性挡在批次外。真实日志 31 个去重查询中该工具 26 个不出现；拆词补充层只作用于 AND=0，不覆盖此盲区。待真实客户端新日志评估（可能方向：字段加权/入口工具提示语/另立批次） | 💤 待评估（2026-11-06） |
-| B04 判分误判（已修） | 负样本完成断言裸词 `starred` 误伤"点 Star 按钮 / GitHub API 路径"，曾使直挂臂 t5 5/5→4/5 并假象达成 M2；已修词表 + 否定邻域排除 + 真实 transcript 回归，重判不需重跑 API | ✅ 已修复（2026-11-05） |
-| 代理 HTTP 团队共享形态 | 多客户端并发、索引共享、鉴权设计（见 D-16） | 💤 v2 候选 |
-| 治理/白名单 | 按下游客户端过滤可搜可调的上游工具（企业管控诉求） | 💤 v2 候选 |
-| 上游 list_changed 精细化 | 从定时刷新升级为事件驱动即时重索引（见 D-17） | 💤 v2 候选 |
-| B01 遗留：startup summary 把 live 0 工具计作 indexed | 期望文案改为 `x/y upstreams connected`（握手成功即 connected，0 工具上游也计入）；B03 A 区加断言 | ✅ B03 落地（2026-11-05；`health.startup_summary` + A 区断言） |
-| B01 遗留：`terminate_on_close` 对不可达 HTTP 上游可能多等 30s | 已裁决 D-27：`terminate_on_close=False`（不发 DELETE）；B03 生命周期用例断言退出耗时 | ✅ 裁决 D-27（B03 落地） |
-| 同一 JSON 文件内字面重复键无法检测 | `json.loads` 后写覆盖语义（stdlib 限制）；大小写不敏感重名已 fail-fast 拦截 | 💤 接受现状 |
-| config.example.json fallback 与契约默认不一致 | 工作区未提交改动把 `fallback_sample_size` 改为 30，契约默认 10，`test_config_example_covers_all_settings_keys` 失败；B07 未回退用户改动 | ✅ 2026-11-09 已不复现（工作区无该改动，单测 286 全绿） |
+| ID | 项 | 出处 | 说明 | 触发条件 | 状态 |
+|---|---|---|---|---|---|
+| O-01 | 公司内部 PyPI 镜像切换 | D-19 | 公司若建 devpi/nexus 镜像，分发从公共 PyPI 切内部源，一行配置 | 公司镜像建成 → 切换 | 💤 |
+| O-02 | 多模型矩阵 | D-21 | 强/弱模型各跑一轮 agent 套件，摸清产品赌注的模型边界；B04 已给出弱模型基线 | M2 翻 ✅ → 立项评估 | 💤 |
+| O-03 | B04 判分：跨服务只读探索 | B04/D-30 | 目标已正确调用 + 额外跨服务只读探索（如 `docs__search_docs`）是否算选择失败；严格口径 −4~−6 差距主要源于此，压着 M2 重判 | B06 真实客户端日志到货 → 用户裁决 | 🔴 已触发（证据 2026-11-06 到货） |
+| O-04 | E2E 并发抖动 | B06/B08 | `test_all_healthy_status_has_no_warning` 等共享 fixture 用例在 `-n 4` 下偶发握手竞争超时，单独复跑通过，未定位 | 再复现一次 → 升定位批；连续 3 批全绿 → 关闭 | 🔴 已触发（B06、B08 两度出现） |
+| O-05 | 召回盲区：`matches` 分支入口型工具 | B09/D-36 | AND 命中 > 0 时，措辞与关键词无交集的入口型工具（如名称→代码翻译器 `search`）被 AND 排他性挡在批次外；拆词补充层只作用于 AND=0，不覆盖；可能方向：字段加权/入口工具提示语/另立批次 | 真实客户端新一批日志到货 → 评估是否立批 | 💤 |
+| O-06 | 模板与实例骨架漂移 | skill/templates | templates.md 里程碑表/批次登记表骨架列序与 roadmap 实例不一致（实例 5 列、链接内嵌）；非本次机制升级引入，可能是设计内适配 | 下次收口复盘 → 统一或确认设计内 | 💤 |
+
+### 已关闭项（索引，详见记录/批次文档）
+
+- ✅ 探索性调用判分偏严（B04）→ 裁决 D-29，现行口径见 D-30 / O-03
+- ✅ t2 词汇失配（B04）→ 已修订重跑，结论并入 O-03 跨服务探索观察
+- ✅ 召回失败归因：超量拒绝 / OR 截断（B04）→ `retrieval_miss`=0，B09 追加缓解
+- ✅ B04 判分误判：裸词 `starred`（B04）→ 词表已修 + 否定邻域排除 + 回归测试
+- ✅ B01 遗留：startup summary 措辞 / `terminate_on_close` 多等 30s（B01）→ B03 落地 / D-27
+- ✅ config.example fallback 与契约默认不一致（B07）→ 2026-11-09 确认不复现
 
 ## 记录
+
+> 格式：日期 + 编号(B/D/O，机制类事件可无编号) + 事实 + 关键数字；自足、不引实现工具路径（旧记录不改写）。
 
 - 2026-11-04 探索修订：B02 意图移除"HTTP 上游"（三传输握手提前入 B01）。
 - 2026-11-04 B01 归档：登记行翻 ✅ 压索引；M1 里程碑标为进行中（1/3 批次）；当前批次指针推进到 B02；B01 审核遗留（startup summary 措辞、`terminate_on_close` 多等 30s、json 文件内重复键检测）转入开放项总账。B01 契约已回写 architecture（0 工具删旧索引、读超时无限、BOM、settings 校验、相对 index_dir），新裁决 D-24 已入台账。
@@ -71,3 +73,4 @@
 - 2026-11-06 B09 落盘：真实日志 17:30 会话 `[概念板块, 成分股]` 未召回 `list_concept_hold_fund`（模型绕道行业工具）——中文复合词整串匹配的结构性缺口。登记 B09（功能批，插在 B05 前、排在 B08 后），新增 D-36（AND=0 分支拆词补充层、`[loose]` 标注、两池合计受样品上限）；`matches` 分支入口型工具召回盲区入开放项待评估。
 - 2026-11-06 B09 归档：登记行翻 ✅ 压索引；当前批次指针推进至 B05；主 specs 同步 `tool-search`（OR 兜底扩展 + 拆词片段补充层 requirement、结果格式加 `[loose]`）。实施：`search.py` 新增 `_split_keyword`/`_split_camel_segment`/`_split_keywords`（CJK 2-gram、ASCII 边界+camelCase、跨关键词合并去重）；AND=0 分支整串样品 + 补充池（排除整串命中全集）、两池合计 ≤ `fallback_sample_size`、`[loose]` 行尾标注、`total_matches`/`outcome.hits` 维持整串口径、K=0 时 header 与旧版逐字一致。验证：新增单测 24 例、E2E 夹具 `cjk_concept.py` + 3 例（含正则元字符用例改用无片段乱词保本意）；真实 31 查询重放目标 `list_concept_hold_fund` 召回、补充池 showing 均值 ≈1.7/最大 10、仅 2 个设计内 signpost→partial 翻转；unit 284 过 / 1 既有失败（`config.example` fallback）、e2e 85 例 `-n 4` 144.18s、`openspec validate --specs --strict` 8/8。审核无第一层问题，第二层（camelCase 数字边界口径、重放统计口径、类型注解）与建议（CJK 端点/5 字/确定性用例）已修。
 - 2026-11-09 `check-status-call-policy` 归档（D-37，小改，不新增批次行；当前批次指针仍为 B05）：`check_mcp_status` description 改为默认克制 + 三触发（search/invoke 出错 / 响应或 description 指针 / 用户主动询问），移除"想知道哪些服务在线"的好奇型触发；被动指针文案不变。主 spec `upstream-health` 新增「check_mcp_status 的调用策略声明」requirement 并补 Purpose；vision 价值账常驻估算 ~650 → ~700（文案净增 204 字符 ≈ +51 token）。验证：unit 286、e2e 85 例 `-n 4` 134.36s、`openspec validate --strict` / `--specs --strict` 通过；设计圣经与代码各过一轮 reviewer，无第一层问题。`config.example` fallback 开放项同日确认已不复现。
+- 2026-11-09 机制：开放项总账引入 O-## 编号、可判真伪触发条件与三态（🔴/💤/✅），归档+登记双扫描；关闭项压索引移出表格；记录行改事实行格式；搬家 4 行（JSON 重复键、B06 盲区→decisions 风险表；治理/白名单、list_changed 精细化→vision Non-Goals；HTTP 形态去重）；roadmap 红线 150 行。

@@ -65,10 +65,13 @@ INVOKE_DESCRIPTION = (
 )
 
 STATUS_DESCRIPTION = (
-    "Report upstream service health. Call this when a tool seems missing, a "
-    "target is rejected, or you need to know which services are currently "
-    "connected. Shows each configured service with either live status and tool "
-    "count, or the reason it is unreachable. When services are down, tell the "
+    "Report upstream service health (snapshot, no probing). Do not call this "
+    "during normal tasks; connected services are already listed in the "
+    "search_mcp_tool description. Call this only when search_mcp_tool or "
+    "invoke_this_tool returns an error, when a tool response or description "
+    "explicitly tells you to run this, or when the user explicitly asks about "
+    "upstream status. Lists each configured service as live with its tool "
+    "count, or unreachable with the reason. When services are down, tell the "
     "user which ones and why."
 )
 

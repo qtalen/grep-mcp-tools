@@ -53,6 +53,13 @@ async def description_of(proxy: ProxyServer) -> str:
     return by_name["search_mcp_tool"].description or ""
 
 
+async def status_description_of(proxy: ProxyServer) -> str:
+    async with Client(proxy.mcp) as client:
+        listing = await client.list_tools()
+        by_name = {tool.name: tool for tool in listing.tools}
+    return by_name["check_mcp_status"].description or ""
+
+
 async def test_tools_list_description_contains_roster(tmp_path: Path) -> None:
     registry = HealthRegistry()
     registry.record_live("hr", tool_count=8)
@@ -146,3 +153,22 @@ async def test_unreachable_service_description_not_shown(tmp_path: Path) -> None
     assert "Dead service blurb" not in description
     assert "Dead service instructions" not in description
     assert "no upstream services currently connected" in description
+
+
+async def test_check_mcp_status_description_declares_call_policy(
+    tmp_path: Path,
+) -> None:
+    """description 钉住调用策略：默认克制 + 三触发 + 清单 redirect。"""
+    description = await status_description_of(
+        make_proxy(tmp_path, HealthRegistry())
+    )
+
+    # 默认不调用，且把已连接服务清单纯指向 search_mcp_tool
+    assert "Do not call this during normal tasks" in description
+    assert "search_mcp_tool" in description
+    # 三触发：错误 / 响应或 description 指针 / 用户主动询问
+    assert "invoke_this_tool" in description
+    assert "tells you to run this" in description
+    assert "user explicitly asks" in description
+    # 好奇型调用理由移除
+    assert "currently connected" not in description

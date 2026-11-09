@@ -44,7 +44,7 @@
 | B01 遗留：startup summary 把 live 0 工具计作 indexed | 期望文案改为 `x/y upstreams connected`（握手成功即 connected，0 工具上游也计入）；B03 A 区加断言 | ✅ B03 落地（2026-11-05；`health.startup_summary` + A 区断言） |
 | B01 遗留：`terminate_on_close` 对不可达 HTTP 上游可能多等 30s | 已裁决 D-27：`terminate_on_close=False`（不发 DELETE）；B03 生命周期用例断言退出耗时 | ✅ 裁决 D-27（B03 落地） |
 | 同一 JSON 文件内字面重复键无法检测 | `json.loads` 后写覆盖语义（stdlib 限制）；大小写不敏感重名已 fail-fast 拦截 | 💤 接受现状 |
-| config.example.json fallback 与契约默认不一致 | 工作区未提交改动把 `fallback_sample_size` 改为 30，契约默认 10，`test_config_example_covers_all_settings_keys` 失败；B07 未回退用户改动 | 💤 待用户裁决（回退 30 或改契约默认） |
+| config.example.json fallback 与契约默认不一致 | 工作区未提交改动把 `fallback_sample_size` 改为 30，契约默认 10，`test_config_example_covers_all_settings_keys` 失败；B07 未回退用户改动 | ✅ 2026-11-09 已不复现（工作区无该改动，单测 286 全绿） |
 
 ## 记录
 
@@ -70,3 +70,4 @@
 - 2026-11-06 B08 归档：登记行翻 ✅；当前批次指针推进至 B09；主 specs 同步 `tool-search`（参数逐行渲染、不截断）、`tool-invoke`（协议错误富化保 code/data）、`call-log`（upstream_error 记富化文本）。实施：`search.py` 的 `_clip` + `_render_params` 多行渲染（参数描述折叠单行、完整不截断）；`server.py` 的 `_enrich_upstream_error`（message 追加 code/data 摘要、data 摘要 500 码点、序列化失败降级 `str`）；新增独立 stdio 变体 `itops_protocol.py` 与 E2E 协议错误用例。验证：unit 280 过 / 1 既有失败（`config.example` fallback）、e2e `-n 4` 85 例 126.78s（首跑 2 例既有并发抖动超时、复跑全绿）、`openspec validate --strict` 通过、真实 102 工具索引冒烟枚举表完整可见。实施中用户裁定参数描述不截断（原 240 码点方案作废），档案与 D-34 已同步。
 - 2026-11-06 B09 落盘：真实日志 17:30 会话 `[概念板块, 成分股]` 未召回 `list_concept_hold_fund`（模型绕道行业工具）——中文复合词整串匹配的结构性缺口。登记 B09（功能批，插在 B05 前、排在 B08 后），新增 D-36（AND=0 分支拆词补充层、`[loose]` 标注、两池合计受样品上限）；`matches` 分支入口型工具召回盲区入开放项待评估。
 - 2026-11-06 B09 归档：登记行翻 ✅ 压索引；当前批次指针推进至 B05；主 specs 同步 `tool-search`（OR 兜底扩展 + 拆词片段补充层 requirement、结果格式加 `[loose]`）。实施：`search.py` 新增 `_split_keyword`/`_split_camel_segment`/`_split_keywords`（CJK 2-gram、ASCII 边界+camelCase、跨关键词合并去重）；AND=0 分支整串样品 + 补充池（排除整串命中全集）、两池合计 ≤ `fallback_sample_size`、`[loose]` 行尾标注、`total_matches`/`outcome.hits` 维持整串口径、K=0 时 header 与旧版逐字一致。验证：新增单测 24 例、E2E 夹具 `cjk_concept.py` + 3 例（含正则元字符用例改用无片段乱词保本意）；真实 31 查询重放目标 `list_concept_hold_fund` 召回、补充池 showing 均值 ≈1.7/最大 10、仅 2 个设计内 signpost→partial 翻转；unit 284 过 / 1 既有失败（`config.example` fallback）、e2e 85 例 `-n 4` 144.18s、`openspec validate --specs --strict` 8/8。审核无第一层问题，第二层（camelCase 数字边界口径、重放统计口径、类型注解）与建议（CJK 端点/5 字/确定性用例）已修。
+- 2026-11-09 `check-status-call-policy` 归档（D-37，小改，不新增批次行；当前批次指针仍为 B05）：`check_mcp_status` description 改为默认克制 + 三触发（search/invoke 出错 / 响应或 description 指针 / 用户主动询问），移除"想知道哪些服务在线"的好奇型触发；被动指针文案不变。主 spec `upstream-health` 新增「check_mcp_status 的调用策略声明」requirement 并补 Purpose；vision 价值账常驻估算 ~650 → ~700（文案净增 204 字符 ≈ +51 token）。验证：unit 286、e2e 85 例 `-n 4` 134.36s、`openspec validate --strict` / `--specs --strict` 通过；设计圣经与代码各过一轮 reviewer，无第一层问题。`config.example` fallback 开放项同日确认已不复现。

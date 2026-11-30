@@ -151,8 +151,8 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 | 语言/运行时 | Python 3.11+ + uv | |
 | MCP 库 | 官方 `mcp` SDK 2.x（`MCPServer` 服务端 + 高层 `Client` 连上游；钉 2.3.0） | 上游传输三种：stdio、Streamable HTTP、SSE；v2 API 词汇（`MCPServer`=旧 FastMCP、`Client`=旧 ClientSession 上层、协议类型 snake_case、HTTP 栈 httpx2） |
 | 搜索引擎 | 纯 Python 行扫描 | 索引仅数 MB，毫秒级；rg 已被否（D-12） |
-| 分发 | PyPI 公共包 `grep-mcp-tools`（2026-11 核实未占用，发布前复检） | tag → GitHub Actions → trusted publishing |
-| 部署 | 公司内网 `uv tool install grep-mcp-tools==<版本>` | 内网不通 GitHub、通 PyPI（或镜像源，B05 需公司主机实测）；console script 拉起；config.json 留部署机本地 |
+| 分发 | PyPI 公共包 `grep-mcp-tools`（2026-11 核实未占用，发布前复检） | `main` 上打 `v*` tag → GitHub Actions → trusted publishing；版本守卫要求 tag 与 `pyproject.toml` 一致；sdist 白名单五项（hatchling 另强制带 `PKG-INFO` 与根 `.gitignore`） |
+| 部署 | 公司内网 `uv tool install grep-mcp-tools==<版本>` | 内网不通 GitHub、通 PyPI（或镜像源，首次内网部署时公司主机实测，见 roadmap O-07）；console script 拉起；config.json 留部署机本地 |
 | 测试台模型 | deepseek-flash，reasoning_effort=low | 独立 DeepSeek 服务（项目根 `.env` 经 python-dotenv 读取、只认该文件不读进程环境变量），与 opencode 无关；模型名与参数已文档侧核实，开工前最小请求复验（D-21） |
 
 ## 记录

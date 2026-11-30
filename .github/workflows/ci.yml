@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 = requires-python floor, 3.13 = development and release environment.
+        python-version: ["3.11", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.8.15"
+          enable-cache: true
+
+      - name: Sync locked environment
+        run: uv sync --locked --python ${{ matrix.python-version }}
+
+      - name: Unit tests
+        run: uv run pytest tests/unit -q
+
+  e2e:
+    name: e2e (Linux, exploratory)
+    # The e2e suite has never run on Linux. Collect signal first; switch to
+    # blocking only after three consecutive all-green runs (D-28 / batch B05).
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.8.15"
+          enable-cache: true
+
+      - name: Sync locked environment
+        run: uv sync --locked --python 3.13
+
+      - name: End-to-end tests
+        run: uv run pytest tests/e2e -n 4

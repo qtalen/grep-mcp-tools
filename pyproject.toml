@@ -5,12 +5,40 @@ description = "Proxy-layer MCP server: downstream sees search/invoke/status, ups
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
+authors = [
+    { name = "Peng Qian" },
+]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "tool-search",
+    "proxy",
+    "agent",
+    "token-saving",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = [
     "mcp==2.3.0",
 ]
 
 [project.scripts]
 grep-mcp-tools = "grep_mcp_tools.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/qtalen/grep-mcp-tools"
+Repository = "https://github.com/qtalen/grep-mcp-tools"
+Issues = "https://github.com/qtalen/grep-mcp-tools/issues"
+Changelog = "https://github.com/qtalen/grep-mcp-tools/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling"]
@@ -27,6 +55,17 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/grep_mcp_tools"]
+
+# sdist 白名单：只带运行所需。排除清单会随仓库新增文件而失效，白名单默认安全。
+# hatchling 另外强制打包 PKG-INFO 与根目录 .gitignore（构建器行为，exclude 挡不住）。
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

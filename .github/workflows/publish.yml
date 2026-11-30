@@ -1,0 +1,109 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      # Publish on version tags (v0.1.0, ...). The version guard below rejects
+      # any tag that does not match the pyproject version.
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and smoke-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history so the tag-on-main guard can walk ancestry.
+          fetch-depth: 0
+
+      - name: Guard (tag commit must be on main)
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::tag $GITHUB_REF_NAME is not on main; merge dev into main first"
+            exit 1
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.8.15"
+          enable-cache: true
+
+      - name: Version guard (tag must equal pyproject version)
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          pyproject_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n1)"
+          echo "tag=$tag_version pyproject=$pyproject_version"
+          if [ "$tag_version" != "$pyproject_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match pyproject version $pyproject_version"
+            exit 1
+          fi
+
+      - name: Sync locked environment
+        run: uv sync --locked --python 3.13
+
+      - name: Unit tests
+        run: uv run pytest tests/unit -q
+
+      - name: Build sdist and wheel
+        # uv builds the sdist first, then builds the wheel from that sdist,
+        # so this also proves the sdist is buildable.
+        run: uv build
+
+      - name: Manifest check
+        run: uv run python -m tests.release.smoke --dist dist
+
+      - name: Install the wheel into a clean environment
+        run: |
+          uv venv /tmp/smoke-venv --python 3.13
+          uv pip install --python /tmp/smoke-venv/bin/python dist/*.whl
+
+      - name: Wheel smoke test (search / invoke / status)
+        # The wheel venv has mcp installed, so its interpreter doubles as the
+        # test upstream; the proxy is the installed console script.
+        run: |
+          /tmp/smoke-venv/bin/python -m tests.release.smoke \
+            --proxy /tmp/smoke-venv/bin/grep-mcp-tools \
+            --upstream /tmp/smoke-venv/bin/python \
+            --upstream tests/e2e/demo_servers/hr.py
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish (trusted publishing)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      # Only this job gets the OIDC token used by PyPI trusted publishing;
+      # the build job never sees it. `actions: read` is needed to download the
+      # build job's artifact.
+      id-token: write
+      actions: read
+    steps:
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.8.15"
+
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish to PyPI
+        run: uv publish --trusted-publishing always dist/*.whl dist/*.tar.gz

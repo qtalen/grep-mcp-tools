@@ -87,7 +87,11 @@ def read_index_lines(index_dir: Path, server: str) -> list[str]:
 
 
 class ProxyProcess:
-    """`python -m grep_mcp_tools --config <path>` 子进程（binary 管道）。"""
+    """代理子进程（binary 管道）：默认 ``python -m grep_mcp_tools --config <path>``。
+
+    ``command`` 给定时（发布冒烟用）以它替代 ``sys.executable -m grep_mcp_tools``，
+    本类仍负责追加 ``--config <path>`` 与 ``extra_args``。
+    """
 
     def __init__(
         self,
@@ -95,14 +99,25 @@ class ProxyProcess:
         cwd: Path | None = None,
         env: dict[str, str] | None = None,
         extra_args: list[str] | None = None,
+        command: list[str] | None = None,
     ) -> None:
         self.config_path = Path(config_path)
         self.cwd = cwd
         self.env = env
         self.extra_args = list(extra_args or [])
+        self.command = list(command) if command is not None else None
         self.proc: subprocess.Popen | None = None
         self.stderr_lines: list[str] = []
         self._threads: list[threading.Thread] = []
+
+    def argv(self) -> list[str]:
+        """实际 spawn 的 argv：命令前缀 + --config + extra_args。"""
+        prefix = (
+            list(self.command)
+            if self.command is not None
+            else [sys.executable, "-m", "grep_mcp_tools"]
+        )
+        return [*prefix, "--config", str(self.config_path), *self.extra_args]
 
     def start(self) -> "ProxyProcess":
         """spawn 代理进程并起 stderr 行读者线程。"""
@@ -115,14 +130,7 @@ class ProxyProcess:
             child_env = {**os.environ, **self.env}
         self.stderr_lines = []
         self.proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "grep_mcp_tools",
-                "--config",
-                str(self.config_path),
-                *self.extra_args,
-            ],
+            self.argv(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -152,12 +160,25 @@ class ProxyProcess:
         return "\n".join(self.stderr_lines)
 
     def wait_stderr(self, pattern: str, deadline: float = 20.0, start: int = 0) -> str:
-        """轮询 stderr_lines[start:]，返回首个含 pattern 的行；超时 raise TimeoutError。"""
+        """轮询 stderr_lines[start:]，返回首个含 pattern 的行；超时 raise TimeoutError。
+
+        进程已退出且 pattern 还没出现时立即失败（再给读者线程 0.1s 排空最后几行），
+        不干等满 deadline——否则启动即崩的代理会把失败反馈拖成分钟级。
+        """
         end = time.monotonic() + deadline
         while True:
             for line in list(self.stderr_lines[start:]):
                 if pattern in line:
                     return line
+            if self.proc is not None and self.proc.poll() is not None:
+                time.sleep(0.1)
+                for line in list(self.stderr_lines[start:]):
+                    if pattern in line:
+                        return line
+                raise TimeoutError(
+                    f"proxy process exited (code {self.proc.returncode}) before "
+                    f"stderr pattern {pattern!r} appeared; tail={self.stderr_lines[-10:]}"
+                )
             if time.monotonic() >= end:
                 raise TimeoutError(
                     f"stderr pattern {pattern!r} not seen within {deadline}s; "
@@ -232,8 +253,12 @@ class RawSession:
 
     # ---- 生命周期 ----
 
-    def open(self) -> "RawSession":
-        """起 stdout 读者线程 → initialize → notifications/initialized。"""
+    def open(self, timeout: float = 30.0) -> "RawSession":
+        """起 stdout 读者线程 → initialize → notifications/initialized。
+
+        ``timeout`` 只作用于 initialize 请求：冷缓存首次 ``uvx`` 要先下载安装依赖，
+        默认 30s 会假失败，调用方可按需放宽；既有用例不传、行为不变。
+        """
         if self.proxy.proc is None:
             raise RuntimeError("ProxyProcess is not started")
         self._reader = threading.Thread(target=self._read_stdout, daemon=True)
@@ -247,6 +272,7 @@ class RawSession:
                 "capabilities": {},
                 "clientInfo": {"name": "e2e", "version": "0"},
             },
+            timeout=timeout,
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         return self

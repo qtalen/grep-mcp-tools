@@ -8,23 +8,23 @@
 |---|---|---|---|
 | M1 内部可用 | 代理全行为面 + 确定性质量全绿 | B01-B03 完成；`uv run pytest tests/e2e -n 4` 全绿（Windows 本机热跑 <150s，见 D-28）；probe 可演示 | ✅ 已达成 2026-11-05（B01-B03 全归档；e2e 75 例、`-n 4` 112.9~132.8s；probe 管道冒烟可用） |
 | M2 效果已证明 | 四条成功标准由 A/B 实验达标（D-30） | B04 完成：发现率 ≥80%、召回率 ≥80%（a 臂 25 个非负样本总体）、选择成功率差 ≤10pp、常驻省 ≥80% 且单次搜索批次 < 全量 | ❌ 未达成 2026-11-05（D-30 重判：发现 100%、召回 100%、常驻 87.8%、单次批次 1312<20811 三项达标；选择差 a 23/30 vs b 29/30 = **−6**，超出 ≤3/10pp。t2 新任务下 a 1/5 vs b 4/5） |
-| M3 公开发布 | PyPI 0.1.0 可安装 | B05 完成：干净环境 `uvx grep-mcp-tools@0.1.0` 拉起可用 | 🔨 进行中（B05 已实施并归档 2026-11-30：unit 325、e2e 85、`uvx --from <wheel>` 冷装与 `uv publish --dry-run` 通过；待业主注册 pending publisher → `dev`→`main` → tag `v0.1.0` → 发布后复验） |
+| M3 公开发布 | PyPI 0.1.0 可安装 | B05 完成：干净环境 `uvx grep-mcp-tools@0.1.0` 拉起可用 | ✅ 已达成 2026-11-30（PyPI 0.1.0 上线：wheel 39,769 B / sdist 37,643 B；冷缓存 `uvx grep-mcp-tools@0.1.0` 带 hr 上游与空配置两形态均冒烟通过；sdist 顶层 = `PKG-INFO` + `.gitignore` + 五项、8 个 `.py` 无 `.pyc`；元数据 author/license/9 classifiers/4 URLs 完整） |
 
-> **当前批次指针**：无待开工批次；B05 发布动作（pending publisher → `dev`→`main` → tag `v0.1.0`）待业主，发布后复验时移除本行。
+> **当前批次指针**：无（B01–B09 全部完成；`v0.1.0` 已于 2026-11-30 发布）。
 
 ## 批次登记表（顺序即执行顺序，可重排）
 
 | 批次 | 一句话意图 | 形态 | 状态 | 依赖 |
 |---|---|---|---|---|
-| [B01 行走骨架](batches/B01-walking-skeleton.md) | 最小代理全链路 + 交互探针 | 功能批 | ✅ 已归档 2026-11-04 | — |
-| [B02 行为面补全](batches/B02-full-behavior.md) | 定时刷新、description 注入、fail-soft 自愈全套 | 功能批 | ✅ 已归档 2026-11-05 | B01 |
-| [B03 E2E 全矩阵](batches/B03-e2e-matrix.md) | 六区 75 例确定性自动化 | 地基批 | ✅ 已归档 2026-11-05 | B02 |
-| [B04 agent 测试台](batches/B04-agent-harness.md) | 真 LLM 量化效果：A/B 基线 + 消融 | 地基批 | ✅ 已归档 2026-11-05 | B03 |
-| [B06 调用日志](batches/B06-call-log.md) | 真实客户端（Cherry Studio）调用观测：argv 开关 + JSONL 调用记录 | 地基批 | ✅ 已归档 2026-11-06 | B02（行为面） |
-| [B07 服务级说明注入](batches/B07-service-description.md) | config/上游说明里的服务能力摘要注入 `search_mcp_tool` description | 功能批 | ✅ 已归档 2026-11-06 | B02（注入面） |
-| [B08 调用自纠信息可见性](batches/B08-param-and-error-visibility.md) | 搜索结果补参数描述（枚举/约束可见）+ 上游协议错误富化（code/data 可见） | 功能批 | ✅ 已归档 2026-11-06 | B02（渲染）/ B06（日志） |
-| [B09 拆词召回补充](batches/B09-split-keyword-recall.md) | AND=0 分支补关键词拆片段匹配（中文 2-gram / ASCII 边界），补充条目 `[loose]` 标注 | 功能批 | ✅ 已归档 2026-11-06 | B02（读路径）/ B08（同文件，须先完成） |
-| [B05 发布](batches/B05-release-pypi.md) | PyPI 公共包 0.1.0 | 功能批 | ✅ 已归档 2026-11-30（实施完成，待 tag 发布） | B03（B04 结果可引述） |
+| [B01 行走骨架](batches/B01-walking-skeleton.md) | 最小代理全链路 + 交互探针 | 功能批 | ✅ 已归档 2026-11-04 · v0.1.0 | — |
+| [B02 行为面补全](batches/B02-full-behavior.md) | 定时刷新、description 注入、fail-soft 自愈全套 | 功能批 | ✅ 已归档 2026-11-05 · v0.1.0 | B01 |
+| [B03 E2E 全矩阵](batches/B03-e2e-matrix.md) | 六区 75 例确定性自动化 | 地基批 | ✅ 已归档 2026-11-05 · v0.1.0 | B02 |
+| [B04 agent 测试台](batches/B04-agent-harness.md) | 真 LLM 量化效果：A/B 基线 + 消融 | 地基批 | ✅ 已归档 2026-11-05 · v0.1.0 | B03 |
+| [B06 调用日志](batches/B06-call-log.md) | 真实客户端（Cherry Studio）调用观测：argv 开关 + JSONL 调用记录 | 地基批 | ✅ 已归档 2026-11-06 · v0.1.0 | B02（行为面） |
+| [B07 服务级说明注入](batches/B07-service-description.md) | config/上游说明里的服务能力摘要注入 `search_mcp_tool` description | 功能批 | ✅ 已归档 2026-11-06 · v0.1.0 | B02（注入面） |
+| [B08 调用自纠信息可见性](batches/B08-param-and-error-visibility.md) | 搜索结果补参数描述（枚举/约束可见）+ 上游协议错误富化（code/data 可见） | 功能批 | ✅ 已归档 2026-11-06 · v0.1.0 | B02（渲染）/ B06（日志） |
+| [B09 拆词召回补充](batches/B09-split-keyword-recall.md) | AND=0 分支补关键词拆片段匹配（中文 2-gram / ASCII 边界），补充条目 `[loose]` 标注 | 功能批 | ✅ 已归档 2026-11-06 · v0.1.0 | B02（读路径）/ B08（同文件，须先完成） |
+| [B05 发布](batches/B05-release-pypi.md) | PyPI 公共包 0.1.0 | 功能批 | ✅ 已发布 v0.1.0 2026-11-30 | B03（B04 结果可引述） |
 
 ## 开放项与遗留总账（会醒的东西：🔴 已触发 / 💤 睡眠 / ✅ 关闭）
 
@@ -84,3 +84,4 @@
 - 2026-11-30 脱敏（用户裁定）：设计圣经与 openspec 归档的现存正文中，真实上游服务名统一替换为占位符 `market-<redacted>`（7 个文件 10 处：roadmap 记录、B07/B08/B09 批次文档、b09 与 partial-keyword-hits 归档）；git 历史不改写；占位符与原名长度不同，记录中的码点数仍按原名计。`config.example.json` 与 `test_config_example.py` 的同类替换随 B05 实施。
 - 2026-11-30 脱敏补全（用户裁定「任何地方都不要暴露这个服务」）：`config.example.json` 提前换为测试服务（`hr` stdio 指向仓库 `tests/e2e/demo_servers/hr.py` + `itops` http 虚构地址，描述改英文），`test_config_example.py` 先改见红再换示例见绿（2 passed），中文 README 两处对应措辞同步；仓库现存文件已无真实服务名、实例地址与厂商信息。git 历史未改写（dev 分支 14 个提交仍含，待业主裁定是否重写）。
 - 2026-11-30 `b05-release-pypi` 归档（`openspec/changes/archive/2026-11-30-b05-release-pypi/`，`skip_specs`，主 specs 无变化）：sdist 白名单五项生效，实际顶层 = `PKG-INFO` + `.gitignore` + 五项（hatchling 1.33.0 无条件把根 `.gitignore` 放进 `force_include`，`include`/`exclude`/`ignore-vcs` 均挡不住；断言口径改为「允许而非必需」，wheel 不含）；产物 sdist 37,878 B / wheel 39,809 B，wheel 仅包目录 + dist-info，METADATA 21.6 KB 内嵌英文 README、`License-Expression: MIT`、9 classifiers、4 Project-URL。验证：unit 325 passed / 36.1s（新增 25 条发布相关单测 + 4 条审核修复回归）、e2e 85 passed / 129.2s（`-n 4`）、`--dist` 断言与 `uv publish --dry-run` 均 exit 0、冷缓存 `uvx --from <wheel>` 与临时 venv console script 冒烟 `1/1 upstreams connected`、制品密钥/内部标记 0 命中。代码审核第一层 1 条（`resolve_tokens` 跟随符号链接，Linux venv 的 `bin/python` 被解析成裸解释器会导致 CI 冒烟必红）已修并补回归测试；第二层 5 条（密钥短前缀形态、enum 措辞、tasks 复制粘贴、作者口径、包内非 `.py` 约束）与建议中的 `wait_stderr` 快失败、`setup-uv` 钉版本、tag 必须在 `main` 已采纳（另按审核假设补 publish job `actions: read`、tag 过滤回 `v*`）；`--check-url` 默认开启的说法经 `uv publish --help` 核实不成立（维持「部分上传升 0.1.1」），CHANGELOG 日期留待打 tag 时按实际发布日核对。`test_three_transports_handshake_together` 在一次 `uv run pytest tests/unit -q` 全量跑中偶发失败一次、单跑与全量复跑通过，该用例为进程内 async 握手、不经 harness，机制与 O-04 的 e2e `-n 4` 共享 fixture 不同，另记 O-08（💤，待复现）。Actions 首跑与真实发布未验证，待业主注册 pending publisher 后推 tag `v0.1.0`（`dev`→`main` 可快进）；发布后复验 `uvx grep-mcp-tools@0.1.0` 并翻 M3。
+- 2026-11-30 v0.1.0 发布：`dev` 快进到 `main`（`dcc7f24`）并推 `v0.1.0`；首次流水线在 PyPI 授权步失败（业主 pending publisher 配置填错），修正后删除并重推同名 tag 重触发，上传成功。PyPI 现有 wheel 39,769 B / sdist 37,643 B（Linux 构建，与本地 Windows 构建的字节数略异，属压缩/时间戳差异）；元数据 author=`Peng Qian`、License-Expression MIT、9 classifiers、4 Project-URL，内嵌英文 README 20,394 字符且无中文。发布后复验：冷缓存 `uvx grep-mcp-tools@0.1.0` 带 `hr` 上游与空配置两形态均 `smoke OK`，sdist 顶层 = `PKG-INFO` + `.gitignore` + 五项、`src/` 8 个 `.py` 无 `.pyc`。M3 翻 ✅，当前批次指针清空。

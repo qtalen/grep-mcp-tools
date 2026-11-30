@@ -111,4 +111,5 @@
 - 2026-11-30 修订（探索讨论，用户裁定）：demo 上游不进包（`python -m` 形态实测在 `uv tool install` 下解析到系统解释器；演示改走源码仓库）；sdist 改白名单五项（hatchling 默认全量打包，实测 436 KB 含 config.example/docs/openspec/tests）；README 英文重写、按安装后用法组织、覆盖全部配置、数字口径 C 档；config.example.json 换测试服务（`hr` stdio + `itops` http）；发布线 = `main`（tag 前 `dev` 合并到 `main`）、发布闸门 = unit + wheel 冒烟、ci 的 Linux e2e 先摸底不挡路、跳过 TestPyPI、不做 GitHub Release；内网实测移出本批登记 O-07；仓库保持公开、不重写历史；PyPI 名复检仍 404。
 - 2026-11-30 审核修订：清单断言口径精确到顶层目录（sdist 必带 `PKG-INFO`）；PyPI 页面只能看文件数、sdist 清单下载后核对；冒烟脚本不以 `test_` 命名并写明调用方式与 dist 输入；README 的 stdio 上游示例不用裸 `python`；机制账补「不含可选服务级说明」、数字附样本量；ci e2e「连续 3 次全绿后转挡路」；补部分上传处置（升 `0.1.1`）；CHANGELOG 按用户可见能力写；O-07 只管内网实测（镜像源写法归 O-01）。同日业主裁定：设计文档现存正文脱敏真实服务名（已执行）；README 末尾 Development 节保留。
 - 2026-11-30 归档：实施、审核与验证结果见上节「实施结果（2026-11-30 归档）」。
+- 2026-11-30 发布：0.1.0 上线 PyPI（首个 pending publisher 配置填错导致流水线在授权步失败，修正后删除并重推同名 tag 重触发成功）；冷缓存 `uvx grep-mcp-tools@0.1.0` 复验通过，M3 翻 ✅。
 - 归档动作（发布后执行）：roadmap 登记表 B01–B09 各压缩为一行 `✅ + git tag 指针`，批次明细文件原地保留；里程碑 M3 翻 ✅；当前批次指针清空。

@@ -183,9 +183,14 @@ def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchR
             text=_render_matches(ordered, normalized),
         )
 
+    keyword_hits = dict.fromkeys(normalized, 0)
     scored: list[tuple[int, IndexedTool]] = []
     for tool, line in folded:
-        matched = sum(1 for k in normalized if k in line)
+        matched = 0
+        for keyword in normalized:
+            if keyword in line:
+                matched += 1
+                keyword_hits[keyword] += 1
         if matched:
             scored.append((matched, tool))
 
@@ -213,7 +218,9 @@ def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchR
             tools=tuple(tool for _count, tool in shown)
             + tuple(tool for _count, tool in loose_shown),
             total_matches=len(scored),
-            text=_render_partial(shown, len(scored), normalized, loose_shown),
+            text=_render_partial(
+                shown, len(scored), normalized, loose_shown, keyword_hits=keyword_hits
+            ),
         )
 
     return _signpost_response(normalized, ctx)
@@ -344,6 +351,8 @@ def _render_partial(
     total: int,
     keywords: list[str],
     loose_shown: list[tuple[int, IndexedTool]] | tuple = (),
+    *,
+    keyword_hits: dict[str, int],
 ) -> str:
     header = (
         f"Partial match: no tool matched all keywords [{', '.join(keywords)}]. "
@@ -352,10 +361,13 @@ def _render_partial(
     if loose_shown:
         noun = "match" if len(loose_shown) == 1 else "matches"
         header += f"plus {len(loose_shown)} loose fragment {noun}, "
-    header += "sorted by match count (best first):"
+    header += "sorted by match count (best first)."
+    hits_line = "Keyword hits: " + ", ".join(
+        f"{keyword}={keyword_hits[keyword]}" for keyword in keywords
+    )
     body_parts = [_render_tool(tool) for _count, tool in shown]
     body_parts += [_render_tool(tool, loose=True) for _count, tool in loose_shown]
-    return f"{header}\n\n" + "\n\n".join(body_parts)
+    return f"{header}\n{hits_line}\n\n" + "\n\n".join(body_parts)
 
 
 def _over_threshold_response(

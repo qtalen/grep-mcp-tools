@@ -106,6 +106,9 @@ def test_or_fallback_partial_marked_and_ranked(std: "StdStack") -> None:
     assert text.startswith(
         "Partial match: no tool matched all keywords [leave, ticket]."
     )
+    lines = text.splitlines()
+    assert lines[0].endswith(".")
+    assert lines[1] == "Keyword hits: leave=3, ticket=2"
     assert "Showing 5 of 5 tools matching at least one keyword" in text
     assert "sorted by match count (best first)" in text
     assert _targets(text) == [
@@ -460,6 +463,7 @@ def test_fragment_only_hits_do_not_fall_back_to_signpost(
     text = _search(variant.session, ["概念板块"])
 
     assert text.startswith("Partial match:")
+    assert text.splitlines()[1] == "Keyword hits: 概念板块=0"
     assert "No tools matched" not in text
     assert _targets(text) == [
         "cjk_concept__list_concept_hold_fund",

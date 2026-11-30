@@ -22,7 +22,7 @@
 ## 4. 真实语料重放验证
 
 - [x] 4.1 离线重放 `call_log.jsonl` 全部 31 个去重查询：`["概念板块","成分股"]` 必须召回 `list_concept_hold_fund`；其余查询整串返回集合与顺序不变；统计补充池规模（均值/最大值）。并报 2 个设计内 kind 翻转：`["基金档案"]`、`["证券档案","公司资料"]` 由 signpost 变 partial（预期，非回归）
-- [x] 4.2 在 `tools_index/market-cmapi00073260.jsonl`（102 工具）上抽查补充池噪音：有效 2-gram（如"板块"）命中数与 `[loose]` 标注正确
+- [x] 4.2 在 `tools_index/market-<redacted>.jsonl`（102 工具）上抽查补充池噪音：有效 2-gram（如"板块"）命中数与 `[loose]` 标注正确
 
 ## 5. 全量回归与契约校验
 

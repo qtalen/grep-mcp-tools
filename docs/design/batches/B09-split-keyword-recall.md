@@ -18,11 +18,11 @@
 Partial match: no tool matched all keywords [概念板块, 成分股]. Showing 1 of 1 tools
 matching at least one keyword (+2 loose fragment matches), sorted by match count (best first):
 
-market-cmapi00073260__list_etf_constituent_stks - 通过ETF基金代码和日期范围...
+market-<redacted>__list_etf_constituent_stks - 通过ETF基金代码和日期范围...
   params:
   - fundCode (string, optional) - 基金代码...
 
-market-cmapi00073260__list_concept_hold_fund - 通过概念代码查询持有该概念的基金列表... [loose]
+market-<redacted>__list_concept_hold_fund - 通过概念代码查询持有该概念的基金列表... [loose]
   params:
   - conceptCode (string, optional) - 概念代码...
 ```

@@ -8,7 +8,7 @@
 用户在 `config.json` 的某个上游条目里写一句能力说明，下游 `tools/list` 里 `search_mcp_tool` 的 description 随即带上这句说明：
 
 ```json
-"market-cmapi00073260": {
+"market-<redacted>": {
   "type": "http",
   "url": "https://...",
   "headers": { "Authorization": "Bearer ..." },
@@ -18,7 +18,7 @@
 
 ```
 Connected services:
-- market-cmapi00073260 (102 tools): 中国 A 股行情、公司财务与市场数据查询
+- market-<redacted> (102 tools): 中国 A 股行情、公司财务与市场数据查询
 - hr (8 tools): Employee records, leave and payroll for the demo HR service.
 - itops (12 tools)
 (1 unavailable - run check_mcp_status)

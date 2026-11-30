@@ -11,10 +11,11 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "config.example.json"
 
 def test_config_example_parses() -> None:
     config = load_config(EXAMPLE)
-    assert set(config.servers) == {"market-cmapi00073260"}
-    server = config.servers["market-cmapi00073260"]
-    assert server.transport == "http"
-    assert server.description
+    assert set(config.servers) == {"hr", "itops"}
+    assert config.servers["hr"].transport == "stdio"
+    itops = config.servers["itops"]
+    assert itops.transport == "http"
+    assert itops.description
 
 
 def test_config_example_covers_all_settings_keys() -> None:

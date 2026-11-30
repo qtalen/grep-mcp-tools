@@ -14,7 +14,7 @@
 
 - [x] 3.1 `tests/e2e/test_b_search.py` 的 `test_or_fallback_partial_marked_and_ranked` 加断言：响应第二行为 `Keyword hits: leave=3, ticket=2`，header 行以 `.` 结尾；运行 `uv run pytest tests/e2e/test_b_search.py -q` 通过
 - [x] 3.2 README 搜索分支说明表（partial 那一格）补"header 后逐关键词报整串命中数"；`Select-String -Path README.md -Pattern '逐关键词'` 能命中且表格渲染未破坏
-- [x] 3.3 真实索引重放：按 `src/grep_mcp_tools/index.py` 的 `load_live_tools` 把 `tools_index/market-cmapi00073260.jsonl` 读成 `IndexedTool`（`raw_line` = 行原文），用生产 settings（threshold 30、fallback_sample_size 10）对日志里 14 组单词噪声关键词调用 `search()`——`基金搜索/基金代码`、`单位净值/净值曰期`、`基金/档案`（×3）、`概念板块/成分股`（×2）、`基金列表/基金档案`、`持有基金/股票`、`基金持股/明细`、`销售/状态`、`基金/回撤/波动率`、`股票/档案`、`fund/net value`；断言每个响应含 `Keyword hits:` 行且每个数字等于独立计算的整串命中数（`k in raw_line.casefold()` 逐行计数），`["基金", "档案"]` 须为 `基金=35, 档案=0`；重放输出摘要写进本任务的勾选说明。**重放摘要**（102 工具，14 组全 partial、数字与独立整串计数一致）：基金搜索=0/基金代码=32；单位净值=2/净值曰期=0；基金=35/档案=0（×3）；概念板块=0/成分股=1（×2）；基金列表=4/基金档案=0；持有基金=0/股票=43；基金持股=0/明细=5；销售=0/状态=15；基金=35/回撤=0/波动率=0；股票=43/档案=0；fund=32/net value=0
+- [x] 3.3 真实索引重放：按 `src/grep_mcp_tools/index.py` 的 `load_live_tools` 把 `tools_index/market-<redacted>.jsonl` 读成 `IndexedTool`（`raw_line` = 行原文），用生产 settings（threshold 30、fallback_sample_size 10）对日志里 14 组单词噪声关键词调用 `search()`——`基金搜索/基金代码`、`单位净值/净值曰期`、`基金/档案`（×3）、`概念板块/成分股`（×2）、`基金列表/基金档案`、`持有基金/股票`、`基金持股/明细`、`销售/状态`、`基金/回撤/波动率`、`股票/档案`、`fund/net value`；断言每个响应含 `Keyword hits:` 行且每个数字等于独立计算的整串命中数（`k in raw_line.casefold()` 逐行计数），`["基金", "档案"]` 须为 `基金=35, 档案=0`；重放输出摘要写进本任务的勾选说明。**重放摘要**（102 工具，14 组全 partial、数字与独立整串计数一致）：基金搜索=0/基金代码=32；单位净值=2/净值曰期=0；基金=35/档案=0（×3）；概念板块=0/成分股=1（×2）；基金列表=4/基金档案=0；持有基金=0/股票=43；基金持股=0/明细=5；销售=0/状态=15；基金=35/回撤=0/波动率=0；股票=43/档案=0；fund=32/net value=0
 
 ## 4. 收口验证
 

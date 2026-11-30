@@ -1,12 +1,21 @@
 {
   "mcpServers": {
-    "market-cmapi00073260": {
+    "hr": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory", "/path/to/grep-mcp-tools",
+        "python", "tests/e2e/demo_servers/hr.py"
+      ],
+      "description": "Demo HR service bundled with the repository: employee records, leave and payroll (8 tools)."
+    },
+    "itops": {
       "type": "http",
-      "url": "https://llm-49ulko47ifhk2zv1.cn-beijing.maas.aliyuncs.com/api/v1/mcps/market-cmapi00073260/mcp",
+      "url": "https://mcp.example.com/mcp",
       "headers": {
-        "Authorization": "Bearer ${DASH_API_KEY}"
+        "Authorization": "Bearer <your-token>"
       },
-      "description": "基于今日投资金融数据平台封装的 A 股基础数据 MCP 服务，覆盖沪深京全市场 5000+ 只股票的证券档案、历史行情、财务报表、公司行为、指数板块、基金净值及宏观经济数据，通过 MCP 工具为 AI 应用提供权威、完整的基础金融数据支撑。\n\n今日投资-金融基础数据 MCP 服务的关键特性\n○ 全市场股票基础数据：覆盖沪深京 5000+ 只股票的完整档案与历史行情\n\n- 证券档案：股票基本信息、公司资料、特别提示、曾用名\n\n- 历史行情：未复权/前复权日行情，近 20 年历史数据\n\n- 复权因子：支持自定义复权计算\n\n○ 完整财务报表数据：三大报表每季度更新，支持历史对比\n\n- 资产负债表、利润表、现金流量表\n\n- 公司行为事件：投融资、分红派息、并购重组、股本变动\n\n○ 多维度市场数据：指数、板块、基金、宏观经济一站式获取\n\n- 全市场指数历史行情\n\n- 行业/概念板块分类与成分股关系\n\n- 基金净值、晨星评级、费率信息\n\n- GDP、CPI、PMI 等宏观经济指标\n\n○ 数据标准规范：统一采用证券行业规范字段命名，交易日收盘后自动更新"
+      "description": "IT operations: asset lookup, alert handling and change tickets."
     }
   },
   "settings": {

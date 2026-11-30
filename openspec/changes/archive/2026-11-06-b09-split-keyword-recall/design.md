@@ -4,7 +4,7 @@
 
 - 现状读路径（`src/grep_mcp_tools/search.py:166-201`）：`search()` 先按整串 AND 判定；AND>0 返回 `matches` 或 `over_threshold`；AND=0 时整串 OR → `partial`（按命中词数降序，取 `fallback_sample_size`）；整串 OR=0 → `signpost`。
 - 匹配域为索引行原始 JSON 整行、大小写不敏感子串（D-22）；排序定死（D-04）。
-- 真实日志证据：`call_log.jsonl` seq=88 `["概念板块","成分股"]` → `partial` 仅 1 条 ETF 工具；`tools_index/market-cmapi00073260.jsonl:72` 目标 `list_concept_hold_fund` 描述含"概念"不含"板块"；拆 "概念" 命中 3 工具（含目标）。
+- 真实日志证据：`call_log.jsonl` seq=88 `["概念板块","成分股"]` → `partial` 仅 1 条 ETF 工具；`tools_index/market-<redacted>.jsonl:72` 目标 `list_concept_hold_fund` 描述含"概念"不含"板块"；拆 "概念" 命中 3 工具（含目标）。
 - 约束：三工具签名、settings 键表、调用日志格式、stdout 零污染、匹配域、AND/阈值/超量拒绝/路标文案结构均不变；零三方依赖（黄金律 5）。
 - 并发约束：B08 正在同文件改 `_render_params`（参数描述渲染）；本批只改 AND=0 搜索分支与 partial 渲染，避开 `_render_params`。
 

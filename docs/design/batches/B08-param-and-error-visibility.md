@@ -5,7 +5,7 @@
 
 ## 背景（真实客户端日志证据）
 
-2026-11-06 用户以 Cherry Studio 挂载真实上游（`market-cmapi00073260`，阿里云 MaaS 市场行情 MCP，102 工具）产出的 `call_log.jsonl` 分析（11:51–14:48，76 次调用）暴露两个信息可见性缺口：
+2026-11-06 用户以 Cherry Studio 挂载真实上游（`market-<redacted>`，云 MaaS 市场行情 MCP，102 工具）产出的 `call_log.jsonl` 分析（11:51–14:48，76 次调用）暴露两个信息可见性缺口：
 
 1. **搜索结果不带参数描述，模型构造不出合法参数。** 上游 `search` 的 `type` 是**枚举码**（`21`=基金、`11`=沪深京A股…），枚举表只写在 `inputSchema.properties.type.description` 里；代理的 `search_mcp_tool` 渲染只给 `type (string)`。模型只能按直觉传 `"基金"` / `"沪深京A股"` / `"股票"` / `"fund"`，上游对非法 type **静默返回** `{"code":0,"message":"success","totalCount":0,"data":[]}`。日志中 14 次 `search` 调用，**12 次成功但零命中**（另 1 次网关错误、1 次缺 `type` 报 40001）；模型反复缩短关键词重试（`工银新兴制造混合A → 工银新兴制造 → 新兴制造`、`嘉实资源精选 → 嘉实资源 → 资源精选 → 嘉实`），全部无效——错的是 `type` 不是 key。
 2. **上游协议错误的 message 无信息量，模型误判并白改参数。** 日志中 4 次 `upstream_error`，代理与下游拿到的都是网关通用文案 `"Server returned an error response"`。复测证实这是**网关瞬时故障**（同参数重放成功，含被模型改掉的 `fundCode` 单数形式）；模型因为看不到 code/data，把瞬时故障当参数错误——14:46:08 失败后把 `fundCode` 改成 `fundCodes`，14:34:08 失败后缩短关键词。
@@ -19,7 +19,7 @@
 模型搜索后直接拿到参数的合法取值，无需二次探测：
 
 ```
-market-cmapi00073260__search - 综合标的搜索...
+market-<redacted>__search - 综合标的搜索...
   params:
   - pageSize (integer, optional) - 页长。 最小值:1; 最大值:500; 示例值: 10
   - type (string) - 搜索类型多个用,隔开 枚举值: 11:沪深A股;12:沪深指数;13:ETF基准指数;21:基金;22:ETF;23:LOF;27:基金经理;28:基金公司;29-基金主题;31:港股;71:申万1级行业;72:申万2级行业;81:聚源概念;82:财联社概念 示例值: 11

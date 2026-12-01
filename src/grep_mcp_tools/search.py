@@ -161,6 +161,8 @@ class SearchResponse:
     tools: tuple[IndexedTool, ...] = ()
     total_matches: int = 0
     text: str = ""
+    # 拆词补充条目（D-36）单列，供 B10 日志的 loose_targets / shown_by 标记。
+    loose_tools: tuple[IndexedTool, ...] = ()
 
 
 def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchResponse:
@@ -221,6 +223,7 @@ def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchR
             text=_render_partial(
                 shown, len(scored), normalized, loose_shown, keyword_hits=keyword_hits
             ),
+            loose_tools=tuple(tool for _count, tool in loose_shown),
         )
 
     return _signpost_response(normalized, ctx)

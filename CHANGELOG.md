@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Optional round feedback (`--feedback`, off by default, test/diagnostic only): implies
+  `--call-log` and registers a fourth tool, `report_mcp_usage`, which the model calls once
+  per user turn to report the user's message, intent, targets used, outcome, per-tool
+  verdicts, friction, issue tags and the previous turn's verdict. The proxy validates each
+  report itself (invalid reports are recorded and can be re-posted without closing the
+  round), links it to the calls that actually happened, and writes a `feedback` block on
+  the report record.
+- Call-log fields for feedback analysis: `startup.feedback`, `session.client`, search
+  `loose_targets` and invoke `shown_by`; report arguments get an independent 20000-character
+  limit (the three tools keep 8000).
+- `tools/feedback_replay.py` (not shipped in the wheel): replays the log into round
+  cards and a summary, including a D-30 attribution column derived from the model's own
+  `usefulness` / `outcome` (self-reported, not a judge verdict).
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

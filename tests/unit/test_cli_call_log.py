@@ -18,9 +18,10 @@ def write_config(directory: Path) -> Path:
 def patch_run_proxy(monkeypatch) -> dict:
     captured: dict = {}
 
-    async def fake_run_proxy(config, call_log=None):
+    async def fake_run_proxy(config, call_log=None, feedback=False):
         captured["config"] = config
         captured["call_log"] = call_log
+        captured["feedback"] = feedback
 
     monkeypatch.setattr(main_module, "run_proxy", fake_run_proxy)
     return captured

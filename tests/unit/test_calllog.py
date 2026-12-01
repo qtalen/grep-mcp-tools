@@ -266,3 +266,124 @@ async def test_runtime_write_failure_is_fail_soft_and_warns_once(
 
     err = capsys.readouterr().err
     assert err.count("call log write failed") == 1
+
+
+# ---------- B10：反馈通道新增字段（D-40 / D-32 修订） ----------
+
+
+async def test_startup_always_records_feedback_flag(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    log.startup(
+        version="0.1.0",
+        config_path=tmp_path / "config.json",
+        settings={},
+        servers={},
+        feedback=True,
+    )
+    log.startup(
+        version="0.1.0",
+        config_path=tmp_path / "config.json",
+        settings={},
+        servers={},
+    )
+    log.close()
+
+    records = read_jsonl(tmp_path / "call.jsonl")
+    assert records[0]["feedback"] is True
+    assert records[1]["feedback"] is False  # 恒写，默认 false
+
+
+async def test_session_always_records_client(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    await log.session("2025-06-18", client={"name": "Cherry Studio", "version": "1.5"})
+    await log.session("2025-06-18")
+    log.close()
+
+    records = read_jsonl(tmp_path / "call.jsonl")
+    assert records[0]["client"] == {"name": "Cherry Studio", "version": "1.5"}
+    assert records[1]["client"] is None  # 取不到也写键
+
+
+async def test_call_returns_monotonic_seq(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    first = await log.call(tool="check_mcp_status", args={}, duration_ms=1, response="x")
+    second = await log.call(tool="check_mcp_status", args={}, duration_ms=1, response="x")
+    log.close()
+
+    assert (first, second) == (0, 1)
+
+
+async def test_call_returns_none_when_serialization_fails(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    circular: dict = {}
+    circular["self"] = circular
+
+    seq = await log.call(
+        tool="search_mcp_tool", args=circular, duration_ms=1, response="x"
+    )
+    log.close()
+
+    assert seq is None
+
+
+async def test_report_args_limit_independent_of_three_tools(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    args = {"user_message": "x" * 12000}
+    await log.call(
+        tool="report_mcp_usage",
+        args=args,
+        duration_ms=1,
+        response="Report recorded.",
+        args_limit=20000,
+        response_limit=2000,
+    )
+    log.close()
+
+    record = read_jsonl(tmp_path / "call.jsonl")[0]
+    assert record["args"] == args  # 12000 < 20000，不截断
+    assert record["args_chars"] == len(json.dumps(args, ensure_ascii=False))
+    assert record["response"] == "Report recorded."
+
+
+async def test_feedback_fields_only_written_when_passed(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    await log.call(
+        tool="search_mcp_tool",
+        args={"keywords": ["a"]},
+        duration_ms=1,
+        response="x",
+        loose_targets=["hr__loose"],
+    )
+    await log.call(
+        tool="invoke_this_tool",
+        args={"target": "hr__a", "params": None},
+        duration_ms=1,
+        response="y",
+        shown_by=[{"seq": 0, "loose": True}],
+    )
+    await log.call(
+        tool="report_mcp_usage",
+        args={"intent": "x"},
+        duration_ms=1,
+        response="Report recorded.",
+        feedback={"round_status": "reported", "round_start_seq": 0},
+    )
+    await log.call(
+        tool="search_mcp_tool",
+        args={"keywords": ["b"]},
+        duration_ms=1,
+        response="z",
+    )
+    log.close()
+
+    search, invoke, report, plain = read_jsonl(tmp_path / "call.jsonl")
+    assert search["loose_targets"] == ["hr__loose"]
+    assert invoke["shown_by"] == [{"seq": 0, "loose": True}]
+    assert report["feedback"]["round_status"] == "reported"
+    # 旧形状回归：未传的反馈字段不得出现
+    for record in (search, invoke, report, plain):
+        if record is not plain:
+            continue
+        assert "loose_targets" not in record
+        assert "shown_by" not in record
+        assert "feedback" not in record

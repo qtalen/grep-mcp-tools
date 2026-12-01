@@ -10,7 +10,7 @@
 | M2 效果已证明 | 四条成功标准由 A/B 实验达标（D-30） | B04 完成：发现率 ≥80%、召回率 ≥80%（a 臂 25 个非负样本总体）、选择成功率差 ≤10pp、常驻省 ≥80% 且单次搜索批次 < 全量 | ❌ 未达成 2026-11-05（D-30 重判：发现 100%、召回 100%、常驻 87.8%、单次批次 1312<20811 三项达标；选择差 a 23/30 vs b 29/30 = **−6**，超出 ≤3/10pp。t2 新任务下 a 1/5 vs b 4/5） |
 | M3 公开发布 | PyPI 0.1.0 可安装 | B05 完成：干净环境 `uvx grep-mcp-tools@0.1.0` 拉起可用 | ✅ 已达成 2026-11-30（PyPI 0.1.0 上线：wheel 39,769 B / sdist 37,643 B；冷缓存 `uvx grep-mcp-tools@0.1.0` 带 hr 上游与空配置两形态均冒烟通过；sdist 顶层 = `PKG-INFO` + `.gitignore` + 五项、8 个 `.py` 无 `.pyc`；元数据 author/license/9 classifiers/4 URLs 完整） |
 
-> **当前批次指针**：无（B01–B09 全部完成；`v0.1.0` 已于 2026-11-30 发布）。
+> **当前批次指针**：无在途批次（B10 已归档 2026-12-01；下一批待用户裁定）。
 
 ## 批次登记表（顺序即执行顺序，可重排）
 
@@ -25,6 +25,7 @@
 | [B08 调用自纠信息可见性](batches/B08-param-and-error-visibility.md) | 搜索结果补参数描述（枚举/约束可见）+ 上游协议错误富化（code/data 可见） | 功能批 | ✅ 已归档 2026-11-06 · v0.1.0 | B02（渲染）/ B06（日志） |
 | [B09 拆词召回补充](batches/B09-split-keyword-recall.md) | AND=0 分支补关键词拆片段匹配（中文 2-gram / ASCII 边界），补充条目 `[loose]` 标注 | 功能批 | ✅ 已归档 2026-11-06 · v0.1.0 | B02（读路径）/ B08（同文件，须先完成） |
 | [B05 发布](batches/B05-release-pypi.md) | PyPI 公共包 0.1.0 | 功能批 | ✅ 已发布 v0.1.0 2026-11-30 | B03（B04 结果可引述） |
+| [B10 轮次反馈上报](batches/B10-round-feedback.md) | 第四个上报工具 `report_mcp_usage`（`--feedback` 默认关）+ 日志字段扩展 + 离线回放脚本 | 地基批 | ✅ 已归档 2026-12-01 | B02（注入面）/ B06（调用日志） |
 
 ## 开放项与遗留总账（会醒的东西：🔴 已触发 / 💤 睡眠 / ✅ 关闭）
 
@@ -32,12 +33,13 @@
 |---|---|---|---|---|---|
 | O-01 | 公司内部 PyPI 镜像切换 | D-19 | 公司若建 devpi/nexus 镜像，分发从公共 PyPI 切内部源，一行配置 | 公司镜像建成 → 切换 | 💤 |
 | O-02 | 多模型矩阵 | D-21 | 强/弱模型各跑一轮 agent 套件，摸清产品赌注的模型边界；B04 已给出弱模型基线 | M2 翻 ✅ → 立项评估 | 💤 |
-| O-03 | B04 判分：跨服务只读探索 | B04/D-30 | 目标已正确调用 + 额外跨服务只读探索（如 `docs__search_docs`）是否算选择失败；严格口径 −4~−6 差距主要源于此，压着 M2 重判 | B06 真实客户端日志到货 → 用户裁决 | 🔴 已触发（证据 2026-11-06 到货） |
+| O-03 | B04 判分：跨服务只读探索 | B04/D-30 | 目标已正确调用 + 额外跨服务只读探索（如 `docs__search_docs`）是否算选择失败；严格口径 −4~−6 差距主要源于此，压着 M2 重判；B10 标签为真实客户端侧的真值来源 | B06 真实客户端日志到货 → 用户裁决 | 🔴 已触发（证据 2026-11-06 到货；B10 已交付 2026-12-01，待真实标签到货） |
 | O-04 | E2E 并发抖动 | B06/B08 | `test_all_healthy_status_has_no_warning` 等共享 fixture 用例在 `-n 4` 下偶发握手竞争超时，单独复跑通过，未定位 | 再复现一次 → 升定位批；连续 3 批全绿 → 关闭 | 🔴 已触发（B06、B08 两度出现；B05 归档时 e2e 连续两跑全绿，均分计数待下轮复核） |
 | O-08 | 单测异步握手偶发抖动 | B05 | `test_three_transports_handshake_together`（进程内 async，不走 `-n 4`）在 `uv run pytest tests/unit -q` 全量跑中偶发失败一次，单跑与全量复跑均通过，未定位；与 O-04 的 e2e 共享 fixture 机制不同 | 再复现一次 → 升定位批；连续 3 次全量 unit 全绿 → 关闭 | 💤 2026-11-30 一次 |
 | O-05 | 召回盲区：AND 排他性表达不了工具间依赖 | B09/D-36 | `matches` 分支（AND 命中 > 0）下，措辞与任务关键词无交集的前置工具（上游生态自带的入口/翻译器类工具，如名称→代码）被排他挡在批次外；拆词补充层只作用于 AND=0，不覆盖。是否成害取决于上游生态，代理不内置"入口工具"语义（中立边界）；处置：先用 B07/D-33 服务级说明通道在部署侧写清前置工具用法，代码层机制（字段加权等）仅在多部署复现且说明通道无效时再议；2026-11-30 单部署日志验证未见盲区（数字与口径见记录） | 多部署复现且说明通道无效 → 评估立批 | 💤 |
 | O-06 | 模板与实例骨架漂移 | skill/templates | templates.md 里程碑表/批次登记表骨架列序与 roadmap 实例不一致（实例 5 列、链接内嵌）；非本次机制升级引入，可能是设计内适配 | 下次收口复盘 → 统一或确认设计内 | 💤 |
 | O-07 | 内网可达性实测 | B05/D-19 | B05 验收中的「公司内网主机 `uv tool install grep-mcp-tools==<版本>` + DeepAgents 以 console script 拉起」移出本批（2026-11-30 用户裁定），改为首次内网部署时验证 | 首次内网部署 → 实测并回写 | 💤 |
+| O-09 | 上报通道的观测者效应 | B10/D-40 | 第四个工具 + 两处指路句 + 字段增多可能改变模型的搜索/调用行为；本批不做 A/B（测试台与真实用法差异大），以真实数据对比 | 首份真实反馈日志到货 → 用同一 idle-gap 切分口径对比「每进程调用数/搜索数」与 11-30 基线（513 次调用 / 61 进程） | 💤 B10 已交付 2026-12-01，待首份真实反馈日志 |
 
 ### 已关闭项（索引，详见记录/批次文档）
 
@@ -85,3 +87,5 @@
 - 2026-11-30 脱敏补全（用户裁定「任何地方都不要暴露这个服务」）：`config.example.json` 提前换为测试服务（`hr` stdio 指向仓库 `tests/e2e/demo_servers/hr.py` + `itops` http 虚构地址，描述改英文），`test_config_example.py` 先改见红再换示例见绿（2 passed），中文 README 两处对应措辞同步；仓库现存文件已无真实服务名、实例地址与厂商信息。git 历史未改写（dev 分支 14 个提交仍含，待业主裁定是否重写）。
 - 2026-11-30 `b05-release-pypi` 归档（`openspec/changes/archive/2026-11-30-b05-release-pypi/`，`skip_specs`，主 specs 无变化）：sdist 白名单五项生效，实际顶层 = `PKG-INFO` + `.gitignore` + 五项（hatchling 1.33.0 无条件把根 `.gitignore` 放进 `force_include`，`include`/`exclude`/`ignore-vcs` 均挡不住；断言口径改为「允许而非必需」，wheel 不含）；产物 sdist 37,878 B / wheel 39,809 B，wheel 仅包目录 + dist-info，METADATA 21.6 KB 内嵌英文 README、`License-Expression: MIT`、9 classifiers、4 Project-URL。验证：unit 325 passed / 36.1s（新增 25 条发布相关单测 + 4 条审核修复回归）、e2e 85 passed / 129.2s（`-n 4`）、`--dist` 断言与 `uv publish --dry-run` 均 exit 0、冷缓存 `uvx --from <wheel>` 与临时 venv console script 冒烟 `1/1 upstreams connected`、制品密钥/内部标记 0 命中。代码审核第一层 1 条（`resolve_tokens` 跟随符号链接，Linux venv 的 `bin/python` 被解析成裸解释器会导致 CI 冒烟必红）已修并补回归测试；第二层 5 条（密钥短前缀形态、enum 措辞、tasks 复制粘贴、作者口径、包内非 `.py` 约束）与建议中的 `wait_stderr` 快失败、`setup-uv` 钉版本、tag 必须在 `main` 已采纳（另按审核假设补 publish job `actions: read`、tag 过滤回 `v*`）；`--check-url` 默认开启的说法经 `uv publish --help` 核实不成立（维持「部分上传升 0.1.1」），CHANGELOG 日期留待打 tag 时按实际发布日核对。`test_three_transports_handshake_together` 在一次 `uv run pytest tests/unit -q` 全量跑中偶发失败一次、单跑与全量复跑通过，该用例为进程内 async 握手、不经 harness，机制与 O-04 的 e2e `-n 4` 共享 fixture 不同，另记 O-08（💤，待复现）。Actions 首跑与真实发布未验证，待业主注册 pending publisher 后推 tag `v0.1.0`（`dev`→`main` 可快进）；发布后复验 `uvx grep-mcp-tools@0.1.0` 并翻 M3。
 - 2026-11-30 v0.1.0 发布：`dev` 快进到 `main`（`dcc7f24`）并推 `v0.1.0`；首次流水线在 PyPI 授权步失败（业主 pending publisher 配置填错），修正后删除并重推同名 tag 重触发，上传成功。PyPI 现有 wheel 39,769 B / sdist 37,643 B（Linux 构建，与本地 Windows 构建的字节数略异，属压缩/时间戳差异）；元数据 author=`Peng Qian`、License-Expression MIT、9 classifiers、4 Project-URL，内嵌英文 README 20,394 字符且无中文。发布后复验：冷缓存 `uvx grep-mcp-tools@0.1.0` 带 `hr` 上游与空配置两形态均 `smoke OK`，sdist 顶层 = `PKG-INFO` + `.gitignore` + 五项、`src/` 8 个 `.py` 无 `.pyc`。业主确认 Actions 首跑全绿（ci 的 unit 3.11/3.13 与 Linux e2e 摸底；e2e 仍为 `continue-on-error`，暂不挡路）。M3 翻 ✅，当前批次指针清空。
+- 2026-12-01 B10 落盘（探索讨论，用户裁定）：`call_log.jsonl` 无标签缺口卡住 O-03 与 M2 选择差判定，登记 B10（地基批，依赖 B02/B06），当前批次指针推进至 B10。新增 D-40（默认三工具；`--feedback` 默认关、开启时追加第四个上报工具 `report_mcp_usage`，取代 D-01 的「无第四个工具」；理由 = 轮次边界/意图/搜索有用性/工具级结果只有模型知道；设计原则 = 日志消费者是 AI 分析方，字段以信息够用为准），D-32 修订（`startup.feedback`、`session.client`、search `loose_targets`、invoke `shown_by`、report `feedback` 核对块、报告 args 上限 20000）。契约：轮次 = 上一条 `round_status=reported` 的报告之后（空闲间隔 10 分钟兜底，orphan/invalid 不关窗）；报告含用户消息原文、逐工具 verdict、摩擦描述与上一轮裁决回看；人工修正住旁挂 `call_log.annotations.jsonl`；离线脚本住 `tools/` 不进包；观测者效应登记 O-09。三工具签名（默认面）、settings 键表、stdout 零污染不变。
+- 2026-12-01 B10 归档：登记行翻 ✅；当前批次指针清空（无在途批次）。主 specs：新建 `round-feedback`（6 requirements），`call-log` +1/~3、`tool-description` +1，`openspec validate --specs --strict` 9/9。实施：新增 `feedback.py`（校验/窗口/链接纯函数 + 文案）、`calllog.py` 新字段与 `args_limit`、`call()` 返回 seq、`search.py` `loose_tools`、`server.py` `_FeedbackTracker` + 条件注册 + 指路句（挂 `_register_search_tool`，刷新不丢）+ 同锁喂入 + clientInfo、`__main__` `--feedback` 隐含日志；`tools/feedback_replay.py` 不进包。验证：unit 396、e2e 87 例 `-n 4` 131.12s（≤150s）、全量 709 过 / 4 deselected、`openspec validate --strict` 通过；旧格式真实日志（63 进程 / 1238 行）回放冒烟 33 段 unreported 无崩溃。审核：change 制品与代码各一轮 reviewer；代码审核 6 中 + 2 低全部修复（verdict 不可哈希、截断 args、`round_start_seq` 切分、裁决归属、D-30 改按 `usefulness`/`outcome` 自报推导、卡片/汇总补齐批次契约、并发与写盘失败用例、`searches` 改裸 seq），复验残留 2 处再修。遗留：task 8.2 真实客户端一轮验收待用户执行（不阻断归档，B06 先例），到货后回写本节与 O-09；常驻 token 增量待实测回写 vision；`used_targets` 单项长度上限不采纳（args 总上限 20000 已兜底，静默截断会制造假 `unverified_claims`）。

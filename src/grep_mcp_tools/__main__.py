@@ -43,6 +43,15 @@ def main(argv: list[str] | None = None) -> int:
             "Without PATH, writes <config dir>/call_log.jsonl."
         ),
     )
+    parser.add_argument(
+        "--feedback",
+        action="store_true",
+        help=(
+            "Enable round feedback: implies --call-log and registers the "
+            "report_mcp_usage tool (default: off; test/diagnostic only, the log "
+            "contains raw user messages)."
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -52,8 +61,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     call_log: CallLog | None = None
-    if args.call_log is not None:
-        path = _resolve_call_log_path(args.call_log, config.config_path)
+    raw_log_path = args.call_log
+    if raw_log_path is None and args.feedback:
+        raw_log_path = ""  # --feedback 隐含开启日志，走缺省路径
+    if raw_log_path is not None:
+        path = _resolve_call_log_path(raw_log_path, config.config_path)
         try:
             call_log = CallLog.open(path)
         except OSError as exc:
@@ -62,8 +74,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"call log enabled: {path}", file=sys.stderr)
 
+    if args.feedback:
+        print("feedback enabled: report_mcp_usage", file=sys.stderr)
+
     try:
-        asyncio.run(run_proxy(config, call_log))
+        asyncio.run(run_proxy(config, call_log, feedback=args.feedback))
     finally:
         if call_log is not None:
             call_log.close()

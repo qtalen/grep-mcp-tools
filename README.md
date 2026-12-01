@@ -334,6 +334,51 @@ Notes:
   affect tool calls.
 - The log never touches stdout; stdout stays a clean protocol channel.
 
+### `--feedback` (optional, off by default, test/diagnostic only)
+
+`--feedback` implies `--call-log` (default path if none is given) and registers a fourth
+tool, `report_mcp_usage`, which the model calls once per user turn to report what the user
+needed, which targets it used, how useful the search was, and what got in the way. The
+proxy then links each report to the calls that actually happened and writes a `feedback`
+block on the report record.
+
+```bash
+grep-mcp-tools --config config.json --feedback
+grep-mcp-tools --config config.json --feedback --call-log logs/calls.jsonl
+```
+
+Report fields (all optional at the protocol layer; the proxy validates them itself):
+
+| Field | Meaning |
+|---|---|
+| `user_message` | The user's latest message, verbatim (required, ≤2000 chars). |
+| `intent` | One short sentence on what the user wanted (required, ≤400). |
+| `used_targets` | Exact targets invoked this turn (required, may be empty). |
+| `outcome` | `done` / `partial` / `failed` / `no_tool_needed` (required). |
+| `usefulness` | `hit` / `re_searched` / `miss` (required). |
+| `tool_verdicts` | Per-tool `{target, verdict}`, verdict `useful` / `empty` / `error` / `wrong_tool`. |
+| `friction`, `context`, `notes` | Free text (≤800 each). |
+| `issue_tags` | `vocab_gap` / `param_confusion` / `desc_unclear` / `upstream_error` / `tool_useless` / `entry_tool_blind_spot` / `other`. |
+| `irrelevant_targets`, `topic`, `is_followup`, `prev_round_verdict`, `model` | Extra signals for offline analysis. |
+
+Offline replay (not part of the wheel):
+
+```bash
+uv run python tools/feedback_replay.py call_log.jsonl --gap-minutes 10
+uv run python tools/feedback_replay.py call_log.jsonl --annotations call_log.annotations.jsonl --out report/
+```
+
+It prints one Markdown card per round (`reported` / `unreported` / `orphan` /
+`invalid`) plus a summary; `--out DIR` writes `rounds.md` and `summary.md` instead. The
+summary includes a D-30 attribution column derived from the model's own `usefulness` /
+`outcome` — self-reported, not a judge verdict.
+
+**Privacy: this log contains raw user messages.** Enable it only for testing and
+diagnosis, keep the log local, and never commit it (`call_log.jsonl` and
+`call_log.annotations.jsonl` are git-ignored). Reports are truncated in the log
+(20000 characters of arguments, 2000 of response), while the downstream agent still sees
+the full response.
+
 ## Host integration
 
 ### Claude Code, Claude Desktop, Cherry Studio and other stdio hosts
@@ -441,13 +486,14 @@ leave, payroll).
 ## CLI reference
 
 ```text
-grep-mcp-tools --config <path> [--call-log [path]]
+grep-mcp-tools --config <path> [--call-log [path]] [--feedback]
 ```
 
 | Argument | Required | Meaning |
 |---|---|---|
 | `--config` | yes | Path to the JSON config file. |
 | `--call-log` | no | Enable the call log; without a value, writes `<config dir>/call_log.jsonl`. |
+| `--feedback` | no | Enable round feedback: implies `--call-log` and registers `report_mcp_usage` (test/diagnostic only; the log contains raw user messages). |
 
 Exit codes: `0` clean exit; `2` configuration error or call-log open failure.
 

@@ -15,7 +15,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Annotated, Any, Mapping, Protocol
 
 from mcp import MCPError
 from mcp.server import MCPServer
@@ -23,10 +23,25 @@ from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.subscriptions import InMemorySubscriptionBus, ToolsListChanged
 from mcp.types import CallToolResult, TextContent
 from mcp_types import CONNECTION_CLOSED
+from pydantic import Field
 
 from grep_mcp_tools import __version__
 from grep_mcp_tools.calllog import CALL_RESPONSE_LIMIT, CallLog
 from grep_mcp_tools.config import Config
+from grep_mcp_tools.feedback import (
+    ACK_TEXT,
+    POINTER_TEXT,
+    REPORT_ARGS_LIMIT,
+    REPORT_DESCRIPTION,
+    REPORT_PARAM_DESCRIPTIONS,
+    REPORT_RESPONSE_LIMIT,
+    REPORT_TOOL_NAME,
+    CallEvent,
+    compute_window,
+    link_report,
+    rejection_text,
+    validate_report,
+)
 from grep_mcp_tools.health import HealthRegistry, emit_startup_summary, write_status_json
 from grep_mcp_tools.index import (
     close_all,
@@ -152,6 +167,8 @@ def _search_fields(response: SearchResponse) -> dict:
         "is_error": False,
         "outcome": {"branch": response.kind, "hits": response.total_matches},
         "targets": [tool.target for tool in response.tools],
+        # B10：拆词补充条目单列；开关关时由 _observe 剥掉，旧形状不变。
+        "loose_targets": [tool.target for tool in response.loose_tools],
     }
 
 
@@ -187,8 +204,23 @@ class _SessionCapture:
             "initialize",
             "server/discover",
         }:
-            await self.call_log.session(_session_protocol(ctx))
+            await self.call_log.session(_session_protocol(ctx), _client_info(ctx))
         return await call_next(ctx)
+
+
+def _client_info(ctx) -> dict | None:
+    """握手 clientInfo：``{name, version}``；取不到返回 None（B10）。"""
+    params = getattr(ctx, "params", None)
+    if not isinstance(params, Mapping):
+        return None
+    info = params.get("clientInfo")
+    if not isinstance(info, Mapping):
+        return None
+    name = info.get("name")
+    if not isinstance(name, str):
+        return None
+    version = info.get("version")
+    return {"name": name, "version": version if isinstance(version, str) else None}
 
 
 def _session_protocol(ctx) -> str | None:
@@ -225,6 +257,34 @@ def _advertise_tools_list_changed(mcp: MCPServer) -> None:
     lowlevel.create_initialization_options = wrapped
 
 
+class _FeedbackTracker:
+    """``--feedback`` 开启时的进程内轮次状态（D-40）。
+
+    只记录本轮切分需要的最小事实：调用事件、target 曾被哪些 search 展示。
+    报告关闭一轮后由调用方清空已消费事件。写盘与喂入由调用方在同一把锁
+    （``lock``）内完成，避免报告插进 seq 真空带。
+    """
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.events: list[CallEvent] = []
+        self.shown: dict[str, list[dict]] = {}
+
+    def record(self, event: CallEvent) -> None:
+        self.events.append(event)
+
+    def remember_shown(
+        self, seq: int, targets: list[str], loose: set[str]
+    ) -> None:
+        for target in targets:
+            self.shown.setdefault(target, []).append(
+                {"seq": seq, "loose": target in loose}
+            )
+
+    def snapshot_shown(self, target: str) -> list[dict]:
+        return [dict(item) for item in self.shown.get(target, ())]
+
+
 class ProxyServer:
     """三工具的下游服务端；搜索/透传/健康快照的接线层。"""
 
@@ -235,12 +295,15 @@ class ProxyServer:
         connections: Mapping[str, Upstream],
         index_root: Path | None = None,
         call_log: CallLog | None = None,
+        feedback: bool = False,
     ) -> None:
         self.config = config
         self.registry = registry
         self.connections: dict[str, Upstream] = dict(connections)
         self.index_root = Path(index_root) if index_root is not None else config.index_root()
         self.call_log = call_log
+        self.feedback = bool(feedback) and call_log is not None
+        self._tracker = _FeedbackTracker() if self.feedback else None
         self._known_tools = self._load_known_tools()
         self._roster_signature = self._current_roster_signature()
         # list_changed 双线（D-25）：旧代 middleware 捕获 session；
@@ -261,16 +324,35 @@ class ProxyServer:
         mcp = self.mcp
         self._register_search_tool(self._render_search_description())
 
-        @mcp.tool(description=INVOKE_DESCRIPTION)
+        invoke_description = INVOKE_DESCRIPTION
+        if self.feedback:
+            invoke_description = f"{invoke_description} {POINTER_TEXT}"
+
+        @mcp.tool(description=invoke_description)
         async def invoke_this_tool(target: str, params: dict | None = None):
             # 无返回注解：不发布 output schema，让 CallToolResult 原样透传
             # （spike A 实证：convert_result 对 CallToolResult 直接 return）。
+            extra = (
+                {"shown_by": self._tracker.snapshot_shown(target)}
+                if self._tracker is not None
+                else None
+            )
             return await self._observe(
                 "invoke_this_tool",
                 {"target": target, "params": params},
                 lambda: self.invoke(target, params),
                 _invoke_fields,
                 response_limit=CALL_RESPONSE_LIMIT,
+                extra=extra,
+                track=lambda seq, value, started_at, ended_at: self._tracker.record(
+                    CallEvent(
+                        seq=seq,
+                        kind="invoke",
+                        target=target,
+                        started=started_at,
+                        ended=ended_at,
+                    )
+                ),
             )
 
         @mcp.tool(description=STATUS_DESCRIPTION)
@@ -280,10 +362,71 @@ class ProxyServer:
                 {},
                 lambda: status_text(self.registry),
                 _status_fields,
+                track=lambda seq, value, started_at, ended_at: self._tracker.record(
+                    CallEvent(seq=seq, kind="status", started=started_at, ended=ended_at)
+                ),
+            )
+
+        if self.feedback:
+            self._register_report_tool()
+
+    def _register_report_tool(self) -> None:
+        """第四个工具（D-40）：签名全可选、不限类型，校验在 ``_handle_report``。"""
+
+        @self.mcp.tool(description=REPORT_DESCRIPTION)
+        async def report_mcp_usage(
+            user_message: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["user_message"])] = None,
+            intent: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["intent"])] = None,
+            used_targets: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["used_targets"])] = None,
+            outcome: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["outcome"])] = None,
+            usefulness: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["usefulness"])] = None,
+            tool_verdicts: Annotated[
+                Any, Field(description=REPORT_PARAM_DESCRIPTIONS["tool_verdicts"])
+            ] = None,
+            friction: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["friction"])] = None,
+            context: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["context"])] = None,
+            issue_tags: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["issue_tags"])] = None,
+            irrelevant_targets: Annotated[
+                Any, Field(description=REPORT_PARAM_DESCRIPTIONS["irrelevant_targets"])
+            ] = None,
+            topic: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["topic"])] = None,
+            is_followup: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["is_followup"])] = None,
+            prev_round_verdict: Annotated[
+                Any, Field(description=REPORT_PARAM_DESCRIPTIONS["prev_round_verdict"])
+            ] = None,
+            model: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["model"])] = None,
+            notes: Annotated[Any, Field(description=REPORT_PARAM_DESCRIPTIONS["notes"])] = None,
+        ) -> str:
+            raw = {
+                "user_message": user_message,
+                "intent": intent,
+                "used_targets": used_targets,
+                "outcome": outcome,
+                "usefulness": usefulness,
+                "tool_verdicts": tool_verdicts,
+                "friction": friction,
+                "context": context,
+                "issue_tags": issue_tags,
+                "irrelevant_targets": irrelevant_targets,
+                "topic": topic,
+                "is_followup": is_followup,
+                "prev_round_verdict": prev_round_verdict,
+                "model": model,
+                "notes": notes,
+            }
+            return await self._handle_report(
+                # SDK 层面 None 无法区分“未传”与“显式 null”，统一按未传处理。
+                {key: value for key, value in raw.items() if value is not None}
             )
 
     def _register_search_tool(self, description: str) -> None:
-        """注册 search_mcp_tool（构造时与签名变化重注册共用一个入口）。"""
+        """注册 search_mcp_tool（构造时与签名变化重注册共用一个入口）。
+
+        ``--feedback`` 的指路句挂在这里而不是 ``_register_tools``：刷新后
+        重注册也走本函数，指路句不会随 roster 变化丢失（D-40）。
+        """
+        if self.feedback:
+            description = f"{description} {POINTER_TEXT}"
 
         @self.mcp.tool(description=description)
         async def search_mcp_tool(keywords: list[str]) -> str:
@@ -292,8 +435,64 @@ class ProxyServer:
                 {"keywords": keywords},
                 lambda: self.search(keywords),
                 _search_fields,
+                track=lambda seq, value, started_at, ended_at: self._track_search(
+                    seq, value, started_at, ended_at
+                ),
             )
             return response.text
+
+    def _track_search(
+        self, seq: int, value: SearchResponse, started_at: float, ended_at: float
+    ) -> None:
+        self._tracker.record(
+            CallEvent(seq=seq, kind="search", started=started_at, ended=ended_at)
+        )
+        if value is not None:
+            self._tracker.remember_shown(
+                seq,
+                [tool.target for tool in value.tools],
+                {tool.target for tool in value.loose_tools},
+            )
+
+    async def _handle_report(self, raw: dict) -> str:
+        """报告入口：校验 → 核对窗口 → 落盘 → 返回确认/纠正文案（D-40）。"""
+        tracker = self._tracker
+        started = time.perf_counter()
+        async with tracker.lock:
+            window = compute_window(tracker.events)
+            validation = validate_report(raw)
+            if validation.report is None:
+                text = rejection_text(validation.issues)
+                await self.call_log.call(
+                    tool=REPORT_TOOL_NAME,
+                    args=raw,
+                    duration_ms=_elapsed_ms(started),
+                    response=text,
+                    feedback={
+                        "round_status": "invalid",
+                        "issues": validation.issues,
+                    },
+                    args_limit=REPORT_ARGS_LIMIT,
+                    response_limit=REPORT_RESPONSE_LIMIT,
+                )
+                return text
+
+            feedback_block = link_report(
+                window, validation.report, truncated=validation.truncated
+            )
+            await self.call_log.call(
+                tool=REPORT_TOOL_NAME,
+                args=validation.report,
+                duration_ms=_elapsed_ms(started),
+                response=ACK_TEXT,
+                feedback=feedback_block,
+                args_limit=REPORT_ARGS_LIMIT,
+                response_limit=REPORT_RESPONSE_LIMIT,
+            )
+            if feedback_block["round_status"] == "reported":
+                # 本轮调用已消费：history 清空，后续调用重新累积（D-40）。
+                tracker.events.clear()
+            return ACK_TEXT
 
     async def _observe(
         self,
@@ -303,44 +502,96 @@ class ProxyServer:
         extract,
         *,
         response_limit: int | None = None,
+        extra: dict | None = None,
+        track=None,
     ) -> Any:
         """观测包装：计时 → 调用 → 落一行 call → 原样返回/传播。
 
         关闭日志时零路径开销；异常路径先记录再原样抛出；invoke 的
         error_kind 由分支内 contextvar 标注，未标注一律归 internal。
+        ``--feedback`` 开启时写盘与 tracker 喂入在同一把反馈锁内（D-40）。
         """
         if self.call_log is None:
             return await _maybe_await(call())
 
         started = time.perf_counter()
+        started_at = time.time()
         token = _error_kind.set(None)
         try:
             value = await _maybe_await(call())
         except Exception as exc:
             kind = _error_kind.get() or "internal"
-            await self.call_log.call(
+            await self._record_call(
                 tool=tool,
                 args=args,
                 duration_ms=_elapsed_ms(started),
+                started_at=started_at,
                 response=str(exc),
                 is_error=True,
                 error_kind=kind,
                 response_limit=response_limit,
+                extra=extra,
+                track=track,
+                value=None,
             )
             raise
         else:
             fields = dict(extract(value))
             fields.setdefault("error_kind", _error_kind.get())
-            await self.call_log.call(
+            if self._tracker is None:
+                # 开关关：call 记录形状与 B06 一致（不写 loose_targets）。
+                fields.pop("loose_targets", None)
+            await self._record_call(
                 tool=tool,
                 args=args,
                 duration_ms=_elapsed_ms(started),
+                started_at=started_at,
                 response_limit=response_limit,
+                extra=extra,
+                track=track,
+                value=value,
                 **fields,
             )
             return value
         finally:
             _error_kind.reset(token)
+
+    async def _record_call(
+        self,
+        *,
+        tool: str,
+        args: Any,
+        duration_ms: int,
+        response: str,
+        started_at: float | None = None,
+        extra: dict | None = None,
+        track=None,
+        value: Any = None,
+        **fields: Any,
+    ) -> None:
+        """写盘 +（开启反馈时）同锁喂入 tracker，避免报告插入 seq 真空带。"""
+        tracker = self._tracker
+        if tracker is None:
+            await self.call_log.call(
+                tool=tool,
+                args=args,
+                duration_ms=duration_ms,
+                response=response,
+                **(extra or {}),
+                **fields,
+            )
+            return
+        async with tracker.lock:
+            seq = await self.call_log.call(
+                tool=tool,
+                args=args,
+                duration_ms=duration_ms,
+                response=response,
+                **(extra or {}),
+                **fields,
+            )
+            if seq is not None and track is not None and started_at is not None:
+                track(seq, value, started_at, time.time())
 
     # ---------- description 注入面 ----------
 
@@ -525,7 +776,9 @@ class ProxyServer:
         return known
 
 
-async def run_proxy(config: Config, call_log: CallLog | None = None) -> None:
+async def run_proxy(
+    config: Config, call_log: CallLog | None = None, feedback: bool = False
+) -> None:
     """完整启动编排：急切握手 → 健康快照/摘要 → 下游 stdio 服务 → 逆序回收。
 
     启动握手轮同步 await（急切契约：应答 initialize 前索引落盘）；随后起
@@ -544,9 +797,12 @@ async def run_proxy(config: Config, call_log: CallLog | None = None) -> None:
                 config_path=config.config_path,
                 settings=asdict(config.settings),
                 servers=registry.snapshot()["servers"],
+                feedback=feedback,
             )
         emit_startup_summary(registry)
-        proxy = ProxyServer(config, registry, connections, call_log=call_log)
+        proxy = ProxyServer(
+            config, registry, connections, call_log=call_log, feedback=feedback
+        )
         refresh_task = asyncio.create_task(
             run_refresh_loop(proxy, config, registry, connections)
         )

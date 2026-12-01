@@ -103,11 +103,20 @@ def test_fragment_supplement_is_appended_after_exact_hits():
         "concept_hold",
         "stock_board",
     ]
+    # B10：loose 条目单列，供日志 loose_targets 与 shown_by 标记使用。
+    assert [t.name for t in response.loose_tools] == ["concept_hold", "stock_board"]
     assert response.total_matches == 1  # 维持整串命中总数口径
     lines = response.text.splitlines()
     assert any(line.endswith("[loose]") and "concept_hold" in line for line in lines)
     assert any(line.endswith("[loose]") and "stock_board" in line for line in lines)
     assert not any(line.endswith("[loose]") and "etf_constituent" in line for line in lines)
+
+
+def test_loose_tools_empty_on_plain_matches():
+    response = search(["unrelated"], make_ctx(_tools()))
+
+    assert response.kind == "matches"
+    assert response.loose_tools == ()
 
 
 def test_fragment_supplement_is_ordered_by_fragment_hit_count():

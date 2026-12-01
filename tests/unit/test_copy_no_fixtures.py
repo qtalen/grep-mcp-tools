@@ -7,6 +7,11 @@ from __future__ import annotations
 
 import re
 
+from grep_mcp_tools.feedback import (
+    POINTER_TEXT,
+    REPORT_DESCRIPTION,
+    REPORT_PARAM_DESCRIPTIONS,
+)
 from grep_mcp_tools.search import search
 from grep_mcp_tools.server import SEARCH_TRIGGER_TEXT
 from tests.unit.search_helpers import make_ctx, row
@@ -68,3 +73,12 @@ def test_empty_keywords_usage_has_no_fixture_examples() -> None:
     assert response.kind == "empty_keywords"
     assert 'Usage: search_mcp_tool(keywords: ["keyword1", "keyword2"])' in response.text
     assert_no_fixture_words(response.text)
+
+
+def test_feedback_copy_has_no_fixture_examples() -> None:
+    """B10：第四工具文案与指路句同样必须领域中立。"""
+    assert_no_fixture_words(REPORT_DESCRIPTION)
+    assert_no_fixture_words(POINTER_TEXT)
+    for name, text in REPORT_PARAM_DESCRIPTIONS.items():
+        assert text, f"missing description for {name}"
+        assert_no_fixture_words(text)

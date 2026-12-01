@@ -1,0 +1,27 @@
+"""B10 文档收尾：README 必须写明 `--feedback` 用法、第四工具与隐私警告。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+README = Path(__file__).resolve().parents[2] / "README.md"
+
+
+def read_readme() -> str:
+    return README.read_text(encoding="utf-8")
+
+
+def test_readme_documents_feedback_flag_and_tool() -> None:
+    text = read_readme()
+    assert "--feedback" in text
+    assert "report_mcp_usage" in text
+
+
+def test_readme_warns_about_raw_user_messages() -> None:
+    text = read_readme()
+    assert "contains raw user messages" in text
+    assert "call_log.annotations.jsonl" in text
+
+
+def test_readme_mentions_replay_script() -> None:
+    assert "tools/feedback_replay.py" in read_readme()

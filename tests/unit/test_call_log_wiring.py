@@ -31,7 +31,7 @@ class FakeCallLog:
         self.calls: list[dict] = []
         self.sessions: list[str | None] = []
 
-    async def session(self, protocol: str | None) -> None:
+    async def session(self, protocol: str | None, client: dict | None = None) -> None:
         self.sessions.append(protocol)
 
     async def call(self, **kwargs) -> None:

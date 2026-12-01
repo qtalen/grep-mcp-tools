@@ -12,7 +12,7 @@
 
 ## 结构（三条路径 + 一个健康通道 + 一个注入面 + 连接模型）
 
-它是夹在 AI 和一堆 MCP 服务中间的一层代理，对调用方只露出三个工具，各让调用方得到一件事：
+它是夹在 AI 和一堆 MCP 服务中间的一层代理，对调用方只露出三个工具（`--feedback` 开启时另加第四个上报工具，D-40），各让调用方得到一件事：
 
 - **搜**（`search_mcp_tool`）：给几个词，拿到能直接照着构造调用的工具清单；词不准时给一批样品，完全没有就指出该往哪个服务找
 - **调**（`invoke_this_tool`）：把调用原样转给上游服务，结果和报错原样带回来
@@ -97,12 +97,18 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
       SubscriptionBus publish ToolsListChanged (D-25)。
     通知为尽力而为: 宿主不响应时 description 停在启动快照,
     由搜索路标 / check_mcp_status 兜底
+     --feedback 开启时: search/invoke description 末尾各加一句上报指路 (D-40)
 
 调用日志(可选观测, 默认关, argv --call-log [path]):
   三工具入口(搜索/透传/健康) --> 一行 JSONL(startup/session/call) --> 文件
   唯一的过程事件日志(索引 JSONL 与 _status.json 快照是数据产物, 不属此列);
   永不触碰 stdout; 开启时打开失败→fail-fast 退出;
   运行期写盘失败只记一行 stderr, 不影响任何工具调用
+
+反馈上报(可选观测, 默认关, argv --feedback; 隐含开启调用日志):
+  第四工具 report_mcp_usage(模型每轮上报) --> call 记录(feedback 核对块)
+  核对窗口 = 上一条 `round_status=reported` 的报告之后、空闲间隔≤10分钟; orphan/invalid 不关窗;
+  人工修正旁挂 call_log.annotations.jsonl; 离线回放 tools/(不进包)
 ```
 
 ### 连接模型
@@ -117,9 +123,9 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 
 ## 稳定契约
 
-- **工具签名**：`search_mcp_tool(keywords: string[])`；`invoke_this_tool(target: string, params: object)`；`check_mcp_status()`（无参，返回健康注册表快照，见"健康通道"）。params 为自由 JSON 对象（schema 主体为 `object`；缺省/`null` 在代理内部归一为 `{}`），无参工具可传空对象或缺省；一次只调用一个工具。
+- **工具签名**：`search_mcp_tool(keywords: string[])`；`invoke_this_tool(target: string, params: object)`；`check_mcp_status()`（无参，返回健康注册表快照，见"健康通道"）。params 为自由 JSON 对象（schema 主体为 `object`；缺省/`null` 在代理内部归一为 `{}`），无参工具可传空对象或缺省；一次只调用一个工具。`--feedback` 开启时追加第四个工具 `report_mcp_usage`（D-40；入参全部可选、代理内部校验，字段见 batches/B10；默认不注册，默认产品面仍三工具）。
 - **target 命名空间**：`server__tool`（如 `hr__get_employee`）。解析规则：**从首个 `__` 切分**——左侧为服务名，右侧整体为工具名；config 校验强制服务名不得含 `__`（fail-fast），工具名可含 `__` 不受影响。搜索结果每条给出可原样复制的 target 串，agent 永远不手工拼。
-- **config 格式**：与 Claude Code 的 mcpServers 同形（stdio 型 `command/args/env`；HTTP 型 `url/headers`，其中 `"type": "sse"` 表示旧式 HTTP+SSE 传输，缺省为 Streamable HTTP）。**本产品扩展**：服务条目可选 `description`（服务级能力说明，仅注入 `search_mcp_tool` 的 description 清单；非字符串 fail-fast；折叠空白、空串视同未配置）。**fail-fast 校验清单**：非法 JSON / 缺 `mcpServers` 键 / 重复服务名（大小写不敏感——Windows 文件系统下 hr 与 HR 会写同一个索引文件）/ 字段类型错 / 未知 settings 键（拼写保护）；服务名白名单 `^[A-Za-z0-9_-]+$`（路径安全）+ 显式禁止 `__`（白名单字符类允许单个下划线，不覆盖双下划线，实现必须另检）；传输消歧——`command` 与 `url` 并存或全无、`type` 非法值（合法值：缺省 / `http` / `sse` / `stdio`）、`url` 非 `http(s)://`、`"type": "sse"` 配 `command`，均报错；settings 整数键必须 ≥ 1。空配置语义：**缺 `mcpServers` 键 → fail-fast 报错；`mcpServers` 为空对象 `{}` → 合法启动**，description 提示无上游。配置入口为 argv 参数 `--config <path>`；可选观测开关 `--call-log [path]`（见『调用日志』，默认关）；文件按 UTF-8 读取（容忍 BOM）。
+- **config 格式**：与 Claude Code 的 mcpServers 同形（stdio 型 `command/args/env`；HTTP 型 `url/headers`，其中 `"type": "sse"` 表示旧式 HTTP+SSE 传输，缺省为 Streamable HTTP）。**本产品扩展**：服务条目可选 `description`（服务级能力说明，仅注入 `search_mcp_tool` 的 description 清单；非字符串 fail-fast；折叠空白、空串视同未配置）。**fail-fast 校验清单**：非法 JSON / 缺 `mcpServers` 键 / 重复服务名（大小写不敏感——Windows 文件系统下 hr 与 HR 会写同一个索引文件）/ 字段类型错 / 未知 settings 键（拼写保护）；服务名白名单 `^[A-Za-z0-9_-]+$`（路径安全）+ 显式禁止 `__`（白名单字符类允许单个下划线，不覆盖双下划线，实现必须另检）；传输消歧——`command` 与 `url` 并存或全无、`type` 非法值（合法值：缺省 / `http` / `sse` / `stdio`）、`url` 非 `http(s)://`、`"type": "sse"` 配 `command`，均报错；settings 整数键必须 ≥ 1。空配置语义：**缺 `mcpServers` 键 → fail-fast 报错；`mcpServers` 为空对象 `{}` → 合法启动**，description 提示无上游。配置入口为 argv 参数 `--config <path>`；可选观测开关 `--call-log [path]`（见『调用日志』，默认关）与 `--feedback`（D-40，默认关，隐含开启调用日志）；文件按 UTF-8 读取（容忍 BOM）。
 - **settings 完整键表**（唯一来源，批次文档只引用不重写）：
 
 | 键 | 类型 | 默认 | 说明 |
@@ -139,7 +145,7 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 - **0 工具上游**：握手成功但工具数为 0 → 不生成索引文件（若存在上一轮同名文件须删除），服务保留在清单中（显示 0 tools）。
 - **性能预算**：1000+ 工具索引搜索 <200ms；超量拒绝路径不做全量格式化、快速返回（B03 冒烟阈值断言）。
 - **日志**：默认只走 stderr。stdout 是 stdio 协议通道，零污染是生死线。唯一例外是 `--call-log` 显式开启的文件日志（见下条，默认关，永不触碰 stdout）。刷新轮纪律（B02）：正常轮零输出；轮内某上游重握手失败记一行（服务名+原因）；单轮异常（含轮尾 `_status.json` 写盘失败）记一行且刷新循环不死。
-- **调用日志（可选观测，默认关）**：argv `--call-log [path]` 开启；缺省路径 = config 同目录 `call_log.jsonl`，相对路径按 config 文件同目录解析（与 `index_dir` 同纪律）。append 单文件 JSONL，UTF-8（`ensure_ascii=False`），一行一 JSON 对象，不轮转。三类 `kind`：`startup`（进程启动：`version`/`pid`/`config_path`/`settings`/服务健康快照——日志自描述；**只记 config 路径，config 内容（含 `env`/`headers`）永不入日志**，vision 密钥边界不变）、`session`（下游连接握手——initialize 或新代 `server/discover`——会话分段；`protocolVersion` 尽力取、取不到记 null）、`call`（工具调用：`seq`/`ts`（ISO 8601 带本地偏移、毫秒）/`tool`/`args`（原始未归一化）/`duration_ms`/`is_error`/`error_kind`/`response_chars`/`response`；`search_mcp_tool` 另带结构化 `outcome`（分支 kind + 命中数）与 `targets`）。`error_kind` 九值：`invalid_target` / `server_not_configured` / `tool_not_in_index` / `server_unreachable` / `connection_closed` / `transport_failure` / `upstream_error` / `internal`（search/status 等非 invoke 路径的代理内部异常）/ `null`（成功；上游带内错误以 `is_error` 为准）。截断：search/status 响应全文；invoke 响应 4000 字符；三工具 `args` 按 `json.dumps(..., ensure_ascii=False)` 序列化后 8000 字符；`response_chars`/`args_chars` 恒写截断前总长；`args` 不归一化（保留 `null` vs `{}` 等模型行为信号）；`upstream_error` 重抛路径 `response` 记富化后的 `str(exc)`（含 code 与 data 摘要，见 D-35）。写盘语义：开启时初始打开失败按 fail-fast 退出（与 config 错误同级，避免"以为在记实际没记"的假测试）；运行中写盘失败记一行 stderr（去重，不刷屏），绝不影响工具调用。开启时 stderr 一行 `call log enabled: <path>`。不记 tools/list 事件；被 SDK schema 拒绝的调用（未进入工具函数）不在日志内（首版接受）。注意：invoke 的 params/results 为上游业务数据原样落盘，仅限测试/诊断开启。
+- **调用日志（可选观测，默认关）**：argv `--call-log [path]` 开启；缺省路径 = config 同目录 `call_log.jsonl`，相对路径按 config 文件同目录解析（与 `index_dir` 同纪律）。append 单文件 JSONL，UTF-8（`ensure_ascii=False`），一行一 JSON 对象，不轮转。三类 `kind`：`startup`（进程启动：`version`/`pid`/`config_path`/`settings`/服务健康快照——日志自描述；**只记 config 路径，config 内容（含 `env`/`headers`）永不入日志**，vision 密钥边界不变）、`session`（下游连接握手——initialize 或新代 `server/discover`——会话分段；`protocolVersion` 尽力取、取不到记 null）、`call`（工具调用：`seq`/`ts`（ISO 8601 带本地偏移、毫秒）/`tool`/`args`（原始未归一化）/`duration_ms`/`is_error`/`error_kind`/`response_chars`/`response`；`search_mcp_tool` 另带结构化 `outcome`（分支 kind + 命中数）与 `targets`）。`error_kind` 九值：`invalid_target` / `server_not_configured` / `tool_not_in_index` / `server_unreachable` / `connection_closed` / `transport_failure` / `upstream_error` / `internal`（search/status 等非 invoke 路径的代理内部异常）/ `null`（成功；上游带内错误以 `is_error` 为准）。截断：search/status 响应全文；invoke 响应 4000 字符；三工具 `args` 按 `json.dumps(..., ensure_ascii=False)` 序列化后 8000 字符；`response_chars`/`args_chars` 恒写截断前总长；`args` 不归一化（保留 `null` vs `{}` 等模型行为信号）；`upstream_error` 重抛路径 `response` 记富化后的 `str(exc)`（含 code 与 data 摘要，见 D-35）。写盘语义：开启时初始打开失败按 fail-fast 退出（与 config 错误同级，避免"以为在记实际没记"的假测试）；运行中写盘失败记一行 stderr（去重，不刷屏），绝不影响工具调用。开启时 stderr 一行 `call log enabled: <path>`。不记 tools/list 事件；被 SDK schema 拒绝的调用（未进入工具函数）不在日志内（首版接受）。注意：invoke 的 params/results 为上游业务数据原样落盘，仅限测试/诊断开启。**2026-12-01 修订（B10/D-40）**：`startup` 增 `feedback`；`session` 增 `client`（`{name, version}`，取不到记 null）；search 增 `loose_targets`；invoke 增 `shown_by`（`[{seq, loose}]`，本进程内、调用时刻之前）；`--feedback` 开启时 report 记录带 `feedback` 核对块（`round_start_seq` / `searches` / `invokes` / `status_calls` / `unverified_claims` / `unclaimed_invokes` / `round_status`=reported|orphan|invalid / `truncated`），报告记录 `args` 上限 20000（三工具仍 8000）；轮次 = 上一条 `round_status=reported` 的报告之后、空闲间隔（下一次调用开始 − 上一次调用结束）≤10 分钟；orphan（校验通过但窗口无 search/invoke）与 invalid 报告都不关窗（reported 报告后清空已消费事件，invalid/orphan 不清空），invalid 可重报；report 记录 `args` 为校验归一化后的报告（原始未归一化的唯一例外），invalid 记录的 `feedback={round_status:"invalid", issues:[...]}`、`args` 为原始收到的参数、`is_error=false`、`error_kind=null`；报告含用户消息原文，敏感级同 invoke params。
 - **退出时序**（B02）：先 cancel 刷新循环并等待其结束，再逆序关闭全部上游连接——防刷新重握手与 teardown 竞态留下孤儿 stdio 进程。
 - **响应文本语言**：代理生成的所有提示/路标/用法文本用英文（LLM 通用语）；关键词按字面匹配索引原文，匹配逻辑语言无关——但索引内容为英文时，中文关键词不会命中英文描述（模型需自行把中文任务翻译成英文关键词）。服务级说明是用户/上游原文，可为非英文，原样引用、不翻译。
 - **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知会缩短批次、可能造成 `retrieval_miss` 的截断：超量拒绝（AND 命中 > `threshold` 时返回 0 条）与 OR 兜底/拆词补充只列前 `fallback_sample_size` 条（D-36 的两池合计受同一上限约束）。**已知未覆盖的召回盲区**：AND 命中 > 0（`matches` 分支）时，措辞与关键词无交集的前置工具（上游生态自带的入口/翻译器类工具，如名称→代码）会被 AND 排他性挡在批次外，拆词补充层不作用于该分支；该盲区是否成害取决于上游生态，代理不内置"入口工具"语义。处置与触发条件见 roadmap O-05（说明通道验证优先，代码层机制暂不立批）。

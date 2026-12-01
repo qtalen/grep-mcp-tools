@@ -88,6 +88,7 @@ class CallLog:
         config_path: str | Path,
         settings: dict,
         servers: dict,
+        feedback: bool = False,
     ) -> None:
         """进程启动一行；只记 config 路径，不记 config 内容。"""
         self._emit(
@@ -100,17 +101,21 @@ class CallLog:
                 "config_path": str(config_path),
                 "settings": settings,
                 "servers": servers,
+                "feedback": bool(feedback),  # 恒写：日志自描述（B10）
             }
         )
 
-    async def session(self, protocol: str | None) -> None:
-        """下游 initialize 握手一行（会话分段）。"""
+    async def session(
+        self, protocol: str | None, client: dict | None = None
+    ) -> None:
+        """下游 initialize 握手一行（会话分段）；client 取不到也写键（B10）。"""
         async with self._lock:
             payload = {
                 "seq": self._next_seq(),
                 "kind": "session",
                 "ts": _now(),
                 "protocol": protocol,
+                "client": client,
             }
             self._emit(payload)
 
@@ -126,12 +131,18 @@ class CallLog:
         outcome: dict | None = None,
         targets: list[str] | None = None,
         response_limit: int | None = None,
-    ) -> None:
-        """一次工具调用一行。
+        args_limit: int | None = None,
+        loose_targets: list[str] | None = None,
+        shown_by: list[dict] | None = None,
+        feedback: dict | None = None,
+    ) -> int | None:
+        """一次工具调用一行，返回写入的 ``seq``（序列化失败时 None）。
 
         ``response_limit=None`` 记全文（search/status）；invoke 传 4000。
-        ``args`` 序列化后超过 8000 只截断日志侧，``args_chars`` 恒记总长。
+        ``args`` 序列化后超过 ``args_limit`` 只截断日志侧，``args_chars`` 恒记总长。
+        ``loose_targets`` / ``shown_by`` / ``feedback`` 仅在传入时写（B10）。
         """
+        limit = ARGS_LIMIT if args_limit is None else int(args_limit)
         response_text = "" if response is None else str(response)
         response_chars = len(response_text)
 
@@ -139,12 +150,13 @@ class CallLog:
             try:
                 serialized = json.dumps(args, ensure_ascii=False, default=str)
                 args_chars = len(serialized)
+                seq = self._next_seq()
                 record: dict[str, Any] = {
-                    "seq": self._next_seq(),
+                    "seq": seq,
                     "kind": "call",
                     "ts": _now(),
                     "tool": tool,
-                    "args": args if args_chars <= ARGS_LIMIT else serialized[:ARGS_LIMIT],
+                    "args": args if args_chars <= limit else serialized[:limit],
                     "args_chars": args_chars,
                     "duration_ms": int(duration_ms),
                     "is_error": bool(is_error),
@@ -160,7 +172,14 @@ class CallLog:
                     record["outcome"] = outcome
                 if targets is not None:
                     record["targets"] = targets
+                if loose_targets is not None:
+                    record["loose_targets"] = loose_targets
+                if shown_by is not None:
+                    record["shown_by"] = shown_by
+                if feedback is not None:
+                    record["feedback"] = feedback
             except Exception as exc:  # 序列化失败同样 fail-soft，绝不伤调用
                 self._note_failure(exc)
-                return
+                return None
             self._emit(record)
+            return seq

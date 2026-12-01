@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +29,7 @@ from typing import Any, Iterable, Sequence
 from grep_mcp_tools.feedback import FEEDBACK_GAP_SECONDS, REPORT_TOOL_NAME
 
 DEFAULT_GAP_MINUTES = FEEDBACK_GAP_SECONDS / 60.0
+LEGACY_PREFIX = "legacy:"
 REPORT_STATUSES = ("reported", "unreported", "orphan", "invalid")
 ROUND_STATUSES = ("reported", "unreported")
 
@@ -37,7 +39,7 @@ class Card:
     """一轮（或一段未上报调用 / 一条异常报告）。"""
 
     status: str
-    startup_seq: int | None = None
+    instance: str | None = None
     client: dict | None = None
     calls: list[dict] = field(default_factory=list)
     report: dict | None = None
@@ -62,6 +64,8 @@ class Card:
 
     def label(self) -> str:
         seq = self.anchor_seq
+        if self.instance and not self.instance.startswith(LEGACY_PREFIX):
+            return f"[{self.status}] {self.instance} seq {seq if seq is not None else '?'}"
         return f"[{self.status}] seq {seq if seq is not None else '?'}"
 
 
@@ -87,18 +91,39 @@ def load_records(
     return records
 
 
-def split_processes(records: Sequence[dict]) -> list[list[dict]]:
-    """按 `startup` 记录分进程实例（append 模式下同文件多进程）。"""
-    processes: list[list[dict]] = []
-    current: list[dict] = []
+def split_processes(records: Sequence[dict]) -> list[tuple[str, list[dict]]]:
+    """按 `instance` 分组；无 `instance` 的旧记录回退到 `startup` 分界。
+
+    新日志即使多进程行交错，也按实例号正确归组；旧日志保持"同进程记录
+    连续"的既有假设，编 `legacy:N` 替身号（首个 startup 前为 `legacy:0`）。
+    """
+    groups: dict[str, list[dict]] = {}
+    order: list[str] = []
+    current_legacy: str | None = None
+    legacy_n = 0
+
+    def add(key: str, record: dict) -> None:
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(record)
+
     for record in records:
-        if record.get("kind") == "startup" and current:
-            processes.append(current)
-            current = []
-        current.append(record)
-    if current:
-        processes.append(current)
-    return processes
+        instance = record.get("instance")
+        if isinstance(instance, str) and instance:
+            key = instance
+        elif record.get("kind") == "startup":
+            legacy_n += 1
+            key = f"{LEGACY_PREFIX}{legacy_n}"
+            current_legacy = key
+        elif current_legacy is not None:
+            key = current_legacy
+        else:
+            key = f"{LEGACY_PREFIX}0"
+            current_legacy = key
+        add(key, record)
+
+    return [(key, groups[key]) for key in order]
 
 
 def _call_start(record: dict) -> float:
@@ -151,13 +176,13 @@ def _unreported_cards(
     calls: Sequence[dict],
     gap_seconds: float,
     *,
-    startup_seq: int | None,
+    instance: str | None,
     client: dict | None,
 ) -> list[Card]:
     return [
         Card(
             status="unreported",
-            startup_seq=startup_seq,
+            instance=instance,
             client=client,
             calls=segment,
         )
@@ -165,8 +190,9 @@ def _unreported_cards(
     ]
 
 
-def _process_cards(process: Sequence[dict], gap_seconds: float) -> list[Card]:
-    startup_seq = process[0].get("seq") if process else None
+def _process_cards(
+    process: Sequence[dict], gap_seconds: float, *, instance: str | None
+) -> list[Card]:
     client = next(
         (
             record.get("client")
@@ -198,7 +224,7 @@ def _process_cards(process: Sequence[dict], gap_seconds: float) -> list[Card]:
                     _unreported_cards(
                         before,
                         gap_seconds,
-                        startup_seq=startup_seq,
+                        instance=instance,
                         client=client,
                     )
                 )
@@ -209,7 +235,7 @@ def _process_cards(process: Sequence[dict], gap_seconds: float) -> list[Card]:
             cards.append(
                 Card(
                     status="reported",
-                    startup_seq=startup_seq,
+                    instance=instance,
                     client=client,
                     calls=window,
                     report=record,
@@ -224,7 +250,7 @@ def _process_cards(process: Sequence[dict], gap_seconds: float) -> list[Card]:
             cards.append(
                 Card(
                     status=status if status in {"invalid", "orphan"} else "invalid",
-                    startup_seq=startup_seq,
+                    instance=instance,
                     client=client,
                     report=record,
                     feedback=feedback,
@@ -232,7 +258,7 @@ def _process_cards(process: Sequence[dict], gap_seconds: float) -> list[Card]:
             )
 
     cards.extend(
-        _unreported_cards(pending, gap_seconds, startup_seq=startup_seq, client=client)
+        _unreported_cards(pending, gap_seconds, instance=instance, client=client)
     )
     # 进程内按 seq 还原时间顺序（未上报段可能由报告前的调用拆出）。
     cards.sort(key=lambda card: card.anchor_seq if card.anchor_seq is not None else -1)
@@ -243,8 +269,8 @@ def build_cards(
     records: Sequence[dict], gap_seconds: float = FEEDBACK_GAP_SECONDS
 ) -> list[Card]:
     cards: list[Card] = []
-    for process in split_processes(records):
-        cards.extend(_process_cards(process, gap_seconds))
+    for instance, process in split_processes(records):
+        cards.extend(_process_cards(process, gap_seconds, instance=instance))
     return cards
 
 
@@ -258,7 +284,17 @@ def load_annotations(path: str | Path) -> dict[tuple[Any, Any], dict]:
         if not line.strip():
             continue
         item = json.loads(line)
-        annotations[(item.get("startup_seq"), item.get("seq"))] = item
+        instance = item.get("instance")
+        if not instance:
+            if item.get("startup_seq") is not None:
+                print(
+                    "grep-mcp-tools: annotation uses legacy startup_seq; "
+                    "use instance (legacy:N for old logs) instead: "
+                    f"startup_seq={item.get('startup_seq')} seq={item.get('seq')}",
+                    file=sys.stderr,
+                )
+            continue
+        annotations[(instance, item.get("seq"))] = item
     return annotations
 
 
@@ -266,7 +302,7 @@ def apply_annotations(
     cards: Sequence[Card], annotations: dict[tuple[Any, Any], dict]
 ) -> None:
     for card in cards:
-        item = annotations.get((card.startup_seq, card.anchor_seq))
+        item = annotations.get((card.instance, card.anchor_seq))
         if item is not None:
             card.annotation = item
 
@@ -294,6 +330,13 @@ def _d30_bucket(usefulness: Any, outcome: Any) -> str:
     return "unmapped"
 
 
+def _is_suspect(card: Card) -> bool:
+    """轮内任一调用（含报告记录自身）开始时另有调用在飞。"""
+    if card.report is not None and card.report.get("concurrent") is True:
+        return True
+    return any(call.get("concurrent") is True for call in card.calls)
+
+
 def summarize(cards: Sequence[Card]) -> dict[str, Any]:
     counts = Counter(card.status for card in cards)
     searches = 0
@@ -312,8 +355,11 @@ def summarize(cards: Sequence[Card]) -> dict[str, Any]:
     loose_claimed = 0
     unverified_rounds = 0
     reported_rounds = 0
+    suspect_interleave = 0
 
     for card in cards:
+        if _is_suspect(card):
+            suspect_interleave += 1
         for call in card.calls:
             tool = call.get("tool")
             if tool == "search_mcp_tool":
@@ -395,6 +441,7 @@ def summarize(cards: Sequence[Card]) -> dict[str, Any]:
         "total": total,
         "compliance": (total - abnormal) / total if total else 0.0,
         "reported_rounds": reported_rounds,
+        "suspect_interleave": suspect_interleave,
         "unverified_rate": (
             unverified_rounds / reported_rounds if reported_rounds else 0.0
         ),
@@ -471,6 +518,8 @@ def render_rounds(cards: Sequence[Card]) -> str:
             lines.append(f"- topic: {card.topic}")
         if card.is_followup:
             lines.append("- follow-up: yes (承接上一轮)")
+        if _is_suspect(card):
+            lines.append("- suspect interleave: yes (轮内含并发调用)")
         args = card.report_args
         if args.get("user_message"):
             # orphan / invalid 也显示：分析“为何没工具也上报”需要原话。
@@ -526,6 +575,10 @@ def render_summary(summary: dict[str, Any]) -> str:
     lines.append(
         f"unverified rate (reported rounds): {summary['unverified_rate']:.1%}"
     )
+    if summary["suspect_interleave"]:
+        lines.append(
+            f"suspect_interleave: {summary['suspect_interleave']} card(s)"
+        )
     lines.append("")
 
     lines.append("## Self-reported distributions (model; corrected listed separately)")
@@ -644,7 +697,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(rounds_text, end="")
         print(summary_text, end="")
     if skipped:
-        print(f"skipped {len(skipped)} malformed line(s)", file=__import__("sys").stderr)
+        print(f"skipped {len(skipped)} malformed line(s)", file=sys.stderr)
     return 0
 
 

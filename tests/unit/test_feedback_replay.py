@@ -58,8 +58,8 @@ def rec(
     return record
 
 
-def startup(seq: int = 0) -> dict:
-    return {
+def startup(seq: int = 0, instance: str | None = None) -> dict:
+    record = {
         "seq": seq,
         "kind": "startup",
         "ts": BASE.isoformat(),
@@ -69,16 +69,24 @@ def startup(seq: int = 0) -> dict:
         "servers": {},
         "feedback": True,
     }
+    if instance is not None:
+        record["instance"] = instance
+    return record
 
 
-def session(seq: int, client: dict | None = None) -> dict:
-    return {
+def session(
+    seq: int, client: dict | None = None, instance: str | None = None
+) -> dict:
+    record = {
         "seq": seq,
         "kind": "session",
         "ts": BASE.isoformat(),
         "protocol": "2025-06-18",
         "client": client,
     }
+    if instance is not None:
+        record["instance"] = instance
+    return record
 
 
 def report(
@@ -89,13 +97,25 @@ def report(
     args: dict | None = None,
     start_seq: int | None = None,
     extra_feedback: dict | None = None,
+    instance: str | None = None,
+    concurrent: bool | None = None,
 ) -> dict:
     feedback = {"round_status": status}
     if start_seq is not None:
         feedback["round_start_seq"] = start_seq
     if extra_feedback:
         feedback.update(extra_feedback)
-    return rec(seq, "report_mcp_usage", at=at, args=args or {"user_message": "q"}, feedback=feedback)
+    record = rec(
+        seq,
+        "report_mcp_usage",
+        at=at,
+        args=args or {"user_message": "q"},
+        feedback=feedback,
+        instance=instance,
+    )
+    if concurrent is not None:
+        record["concurrent"] = concurrent
+    return record
 
 
 def write_log(path: Path, records: list[dict]) -> Path:
@@ -438,7 +458,7 @@ def test_annotations_merged_and_counted_separately(tmp_path: Path) -> None:
     annotations = tmp_path / "call_log.annotations.jsonl"
     annotations.write_text(
         json.dumps(
-            {"startup_seq": 0, "seq": 3, "usefulness": "re_searched", "note": "judge"}
+            {"instance": "legacy:1", "seq": 3, "usefulness": "re_searched", "note": "judge"}
         )
         + "\n",
         encoding="utf-8",
@@ -494,3 +514,167 @@ def test_main_writes_markdown_files_with_out_dir(tmp_path: Path) -> None:
     assert (out_dir / "rounds.md").exists()
     assert (out_dir / "summary.md").exists()
     assert "Round cards" in (out_dir / "rounds.md").read_text(encoding="utf-8")
+
+
+# ---------- B11：实例号、注解键与并发标记 ----------
+
+
+def _valid_args(**extra) -> dict:
+    args = {
+        "user_message": "q",
+        "intent": "i",
+        "used_targets": [],
+        "outcome": "done",
+        "usefulness": "hit",
+    }
+    args.update(extra)
+    return args
+
+
+def test_instance_groups_interleaved_records() -> None:
+    replay = load_script()
+    records = [
+        startup(0, instance="A"),
+        startup(1, instance="B"),
+        rec(2, "search_mcp_tool", at=0, instance="A"),
+        rec(3, "search_mcp_tool", at=1, instance="B"),
+        report(4, at=2, start_seq=2, instance="A", args=_valid_args()),
+    ]
+
+    cards = replay.build_cards(records)
+
+    assert [card.instance for card in cards] == ["A", "B"]
+    assert [card.status for card in cards] == ["reported", "unreported"]
+    assert [call["seq"] for call in cards[0].calls] == [2]
+    assert [call["seq"] for call in cards[1].calls] == [3]
+
+
+def test_mixed_old_and_new_records_group_separately() -> None:
+    replay = load_script()
+    records = [
+        startup(0),  # 旧格式
+        rec(1, "search_mcp_tool", at=0),
+        startup(2, instance="X"),  # 新格式
+        rec(3, "search_mcp_tool", at=1, instance="X"),
+    ]
+
+    cards = replay.build_cards(records)
+
+    assert [card.instance for card in cards] == ["legacy:1", "X"]
+    assert [call["seq"] for call in cards[0].calls] == [1]
+    assert [call["seq"] for call in cards[1].calls] == [3]
+
+
+def test_legacy_zero_for_records_before_first_startup() -> None:
+    replay = load_script()
+    records = [rec(1, "search_mcp_tool", at=0)]
+
+    cards = replay.build_cards(records)
+
+    assert [card.instance for card in cards] == ["legacy:0"]
+
+
+def test_legacy_numbering_increments_across_startups() -> None:
+    replay = load_script()
+    records = [
+        startup(0),
+        rec(1, "search_mcp_tool", at=0),
+        startup(2),
+        rec(3, "search_mcp_tool", at=1),
+    ]
+
+    cards = replay.build_cards(records)
+
+    assert [card.instance for card in cards] == ["legacy:1", "legacy:2"]
+
+
+def test_new_instance_annotation_hits_card(tmp_path: Path) -> None:
+    replay = load_script()
+    annotations = tmp_path / "call_log.annotations.jsonl"
+    annotations.write_text(
+        json.dumps(
+            {"instance": "12345-20261201T141448-a1b2c3", "seq": 1, "note": "judge"}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    records = [
+        startup(0, instance="12345-20261201T141448-a1b2c3"),
+        rec(1, "search_mcp_tool", at=0, instance="12345-20261201T141448-a1b2c3"),
+    ]
+
+    cards = replay.build_cards(records)
+    replay.apply_annotations(cards, replay.load_annotations(annotations))
+
+    assert cards[0].annotation["note"] == "judge"
+
+
+def test_card_label_shows_instance_only_for_new_records() -> None:
+    replay = load_script()
+    new_cards = replay.build_cards(
+        [startup(0, instance="X"), rec(1, "search_mcp_tool", at=0, instance="X")]
+    )
+    old_cards = replay.build_cards(sample_records())
+
+    assert "X" in new_cards[0].label()
+    assert "legacy:" not in old_cards[0].label()
+
+
+def test_old_startup_seq_annotation_warns_and_is_not_applied(
+    tmp_path: Path, capsys
+) -> None:
+    replay = load_script()
+    annotations = tmp_path / "call_log.annotations.jsonl"
+    annotations.write_text(
+        json.dumps({"startup_seq": 0, "seq": 3, "usefulness": "re_searched"}) + "\n",
+        encoding="utf-8",
+    )
+
+    loaded = replay.load_annotations(annotations)
+    cards = replay.build_cards(sample_records())
+    replay.apply_annotations(cards, loaded)
+
+    err = capsys.readouterr().err
+    assert "startup_seq" in err
+    assert cards[0].annotation is None
+
+
+def test_suspect_interleave_marker_and_summary() -> None:
+    replay = load_script()
+    records = [
+        startup(0, instance="X"),
+        rec(1, "search_mcp_tool", at=0, instance="X", concurrent=True),
+        report(2, at=1, start_seq=1, instance="X", args=_valid_args()),
+    ]
+
+    cards = replay.build_cards(records)
+    summary = replay.summarize(cards)
+
+    assert summary["suspect_interleave"] == 1
+    assert "suspect interleave" in replay.render_rounds(cards)
+    assert "suspect_interleave" in replay.render_summary(summary)
+
+
+def test_report_record_concurrent_also_marks_suspect() -> None:
+    replay = load_script()
+    records = [
+        startup(0, instance="X"),
+        rec(1, "search_mcp_tool", at=0, instance="X"),
+        report(2, at=1, start_seq=1, instance="X", args=_valid_args(), concurrent=True),
+    ]
+
+    cards = replay.build_cards(records)
+    summary = replay.summarize(cards)
+
+    assert summary["suspect_interleave"] == 1
+    assert "suspect interleave" in replay.render_rounds(cards)
+
+
+def test_no_suspect_line_when_absent() -> None:
+    replay = load_script()
+    cards = replay.build_cards(sample_records())
+    summary = replay.summarize(cards)
+
+    assert summary["suspect_interleave"] == 0
+    assert "suspect_interleave" not in replay.render_summary(summary)
+    assert "suspect interleave" not in replay.render_rounds(cards)

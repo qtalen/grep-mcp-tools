@@ -11,6 +11,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from mcp import Client
 from mcp.types import CallToolResult, TextContent, Tool
 
@@ -120,6 +121,8 @@ async def test_feedback_off_keeps_three_tools_and_old_record_shape(
         assert "loose_targets" not in record
         assert "shown_by" not in record
         assert "feedback" not in record
+        assert "instance" in record
+        assert "concurrent" not in record
 
 
 async def test_feedback_on_registers_report_tool_with_pointer(tmp_path: Path) -> None:
@@ -385,6 +388,8 @@ async def test_concurrent_calls_keep_unique_seq_and_lock_ordering(
     assert len(seqs) == 8
     assert seqs == sorted(set(seqs))
     assert len(proxy._tracker.events) == 8
+    # 同步 search 不让出事件循环，不构成真实在飞重叠
+    assert all(record["concurrent"] is False for record in calls)
 
 
 async def test_pointer_survives_refresh_reregistration(tmp_path: Path) -> None:
@@ -398,3 +403,90 @@ async def test_pointer_survives_refresh_reregistration(tmp_path: Path) -> None:
     descriptions = {tool.name: tool.description or "" for tool in tools}
     assert descriptions["search_mcp_tool"].endswith(POINTER_TEXT)
     log.close()
+
+
+# ---------- B11：并发标记 ----------
+
+
+async def test_serial_call_records_concurrent_false(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+
+    async with Client(proxy.mcp) as client:
+        await client.call_tool("search_mcp_tool", {"keywords": ["get_employee"]})
+    log.close()
+
+    calls = [
+        record
+        for record in read_records(tmp_path / "call.jsonl")
+        if record["kind"] == "call"
+    ]
+    assert calls[0]["concurrent"] is False
+
+
+async def test_overlapping_observe_calls_mark_one_concurrent(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+    entered = 0
+    both_entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked():
+        nonlocal entered
+        entered += 1
+        if entered >= 2:
+            both_entered.set()
+        await release.wait()
+        return "ok"
+
+    async def run():
+        return await proxy._observe(
+            "search_mcp_tool",
+            {"keywords": ["get_employee"]},
+            blocked,
+            lambda value: {"response": "ok", "is_error": False},
+        )
+
+    first = asyncio.create_task(run())
+    second = asyncio.create_task(run())
+    await asyncio.wait_for(both_entered.wait(), timeout=2)
+    release.set()
+    await asyncio.gather(first, second)
+    log.close()
+
+    calls = [
+        record
+        for record in read_records(tmp_path / "call.jsonl")
+        if record["kind"] == "call"
+    ]
+    assert len(calls) == 2
+    assert sum(1 for record in calls if record["concurrent"]) == 1
+
+
+async def test_concurrent_counter_resets_after_exception(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+
+    async def boom():
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        await proxy._observe("search_mcp_tool", {}, boom, lambda value: {})
+
+    async def ok():
+        return "ok"
+
+    await proxy._observe(
+        "search_mcp_tool",
+        {},
+        ok,
+        lambda value: {"response": "ok", "is_error": False},
+    )
+    log.close()
+
+    calls = [
+        record
+        for record in read_records(tmp_path / "call.jsonl")
+        if record["kind"] == "call"
+    ]
+    assert calls[-1]["concurrent"] is False

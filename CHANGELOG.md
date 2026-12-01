@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools/feedback_replay.py` (not shipped in the wheel): replays the log into round
   cards and a summary, including a D-30 attribution column derived from the model's own
   `usefulness` / `outcome` (self-reported, not a judge verdict).
+- Call-log `instance` on every record (`startup` / `session` / `call`), one per log
+  opening, so replay can tell interleaved proxy processes apart. Old logs without it fall
+  back to `startup` boundaries and get replay-only `legacy:N` keys.
+- `concurrent` on call records under `--feedback` (true when another call was already in
+  flight); replay marks those rounds as **suspect interleave**. Marking only — round
+  splitting is unchanged.
+- Annotation keys moved from `(startup_seq, seq)` to `(instance, seq)`; replay warns on
+  stderr for the old key instead of silently applying it.
 
 ## [0.1.0] - 2026-11-30
 

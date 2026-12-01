@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from grep_mcp_tools.calllog import ARGS_LIMIT, CALL_RESPONSE_LIMIT, CallLog
@@ -387,3 +388,66 @@ async def test_feedback_fields_only_written_when_passed(tmp_path: Path) -> None:
         assert "loose_targets" not in record
         assert "shown_by" not in record
         assert "feedback" not in record
+
+
+# ---------- B11：日志实例号与并发标记（D-32 修订） ----------
+
+
+def test_instance_format_and_unique_per_open(tmp_path: Path) -> None:
+    first = CallLog.open(tmp_path / "call.jsonl")
+    second = CallLog.open(tmp_path / "call.jsonl")
+    try:
+        pattern = r"^\d+-\d{8}T\d{6}-[0-9a-f]{6}$"
+        assert re.fullmatch(pattern, first.instance)
+        assert re.fullmatch(pattern, second.instance)
+        assert not first.instance.startswith("legacy:")
+        # 同一进程同一秒内两次打开也不能撞
+        assert first.instance != second.instance
+    finally:
+        first.close()
+        second.close()
+
+
+async def test_instance_on_startup_session_and_call(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    instance = log.instance
+    log.startup(
+        version="0.1.0",
+        config_path=tmp_path / "config.json",
+        settings={},
+        servers={},
+    )
+    await log.session("2025-06-18")
+    await log.call(
+        tool="search_mcp_tool",
+        args={"keywords": ["hr"]},
+        duration_ms=1,
+        response="x",
+    )
+    log.close()
+
+    records = read_jsonl(tmp_path / "call.jsonl")
+    assert [record["kind"] for record in records] == ["startup", "session", "call"]
+    assert {record["instance"] for record in records} == {instance}
+
+
+async def test_concurrent_only_written_when_passed(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    await log.call(
+        tool="search_mcp_tool",
+        args={"keywords": ["a"]},
+        duration_ms=1,
+        response="x",
+        concurrent=True,
+    )
+    await log.call(
+        tool="search_mcp_tool",
+        args={"keywords": ["b"]},
+        duration_ms=1,
+        response="y",
+    )
+    log.close()
+
+    first, second = read_jsonl(tmp_path / "call.jsonl")
+    assert first["concurrent"] is True
+    assert "concurrent" not in second

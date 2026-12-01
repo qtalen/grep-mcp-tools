@@ -269,6 +269,17 @@ class _FeedbackTracker:
         self.lock = asyncio.Lock()
         self.events: list[CallEvent] = []
         self.shown: dict[str, list[dict]] = {}
+        self.in_flight = 0
+
+    def begin_call(self) -> bool:
+        """标记一个调用开始；返回开始时是否已有别的调用在飞（B11）。"""
+        concurrent = self.in_flight > 0
+        self.in_flight += 1
+        return concurrent
+
+    def end_call(self) -> None:
+        if self.in_flight > 0:
+            self.in_flight -= 1
 
     def record(self, event: CallEvent) -> None:
         self.events.append(event)
@@ -457,42 +468,49 @@ class ProxyServer:
     async def _handle_report(self, raw: dict) -> str:
         """报告入口：校验 → 核对窗口 → 落盘 → 返回确认/纠正文案（D-40）。"""
         tracker = self._tracker
+        assert tracker is not None
+        concurrent = tracker.begin_call()
         started = time.perf_counter()
-        async with tracker.lock:
-            window = compute_window(tracker.events)
-            validation = validate_report(raw)
-            if validation.report is None:
-                text = rejection_text(validation.issues)
+        try:
+            async with tracker.lock:
+                window = compute_window(tracker.events)
+                validation = validate_report(raw)
+                if validation.report is None:
+                    text = rejection_text(validation.issues)
+                    await self.call_log.call(
+                        tool=REPORT_TOOL_NAME,
+                        args=raw,
+                        duration_ms=_elapsed_ms(started),
+                        response=text,
+                        feedback={
+                            "round_status": "invalid",
+                            "issues": validation.issues,
+                        },
+                        args_limit=REPORT_ARGS_LIMIT,
+                        response_limit=REPORT_RESPONSE_LIMIT,
+                        concurrent=concurrent,
+                    )
+                    return text
+
+                feedback_block = link_report(
+                    window, validation.report, truncated=validation.truncated
+                )
                 await self.call_log.call(
                     tool=REPORT_TOOL_NAME,
-                    args=raw,
+                    args=validation.report,
                     duration_ms=_elapsed_ms(started),
-                    response=text,
-                    feedback={
-                        "round_status": "invalid",
-                        "issues": validation.issues,
-                    },
+                    response=ACK_TEXT,
+                    feedback=feedback_block,
                     args_limit=REPORT_ARGS_LIMIT,
                     response_limit=REPORT_RESPONSE_LIMIT,
+                    concurrent=concurrent,
                 )
-                return text
-
-            feedback_block = link_report(
-                window, validation.report, truncated=validation.truncated
-            )
-            await self.call_log.call(
-                tool=REPORT_TOOL_NAME,
-                args=validation.report,
-                duration_ms=_elapsed_ms(started),
-                response=ACK_TEXT,
-                feedback=feedback_block,
-                args_limit=REPORT_ARGS_LIMIT,
-                response_limit=REPORT_RESPONSE_LIMIT,
-            )
-            if feedback_block["round_status"] == "reported":
-                # 本轮调用已消费：history 清空，后续调用重新累积（D-40）。
-                tracker.events.clear()
-            return ACK_TEXT
+                if feedback_block["round_status"] == "reported":
+                    # 本轮调用已消费：history 清空，后续调用重新累积（D-40）。
+                    tracker.events.clear()
+                return ACK_TEXT
+        finally:
+            tracker.end_call()
 
     async def _observe(
         self,
@@ -516,6 +534,10 @@ class ProxyServer:
 
         started = time.perf_counter()
         started_at = time.time()
+        tracker = self._tracker
+        concurrent = tracker.begin_call() if tracker is not None else None
+        if concurrent is not None:
+            extra = {**(extra or {}), "concurrent": concurrent}
         token = _error_kind.set(None)
         try:
             value = await _maybe_await(call())
@@ -539,7 +561,7 @@ class ProxyServer:
             fields = dict(extract(value))
             fields.setdefault("error_kind", _error_kind.get())
             if self._tracker is None:
-                # 开关关：call 记录形状与 B06 一致（不写 loose_targets）。
+                # 开关关：call 记录形状与 B06 一致 + instance（不写 loose_targets）。
                 fields.pop("loose_targets", None)
             await self._record_call(
                 tool=tool,
@@ -554,6 +576,8 @@ class ProxyServer:
             )
             return value
         finally:
+            if tracker is not None:
+                tracker.end_call()
             _error_kind.reset(token)
 
     async def _record_call(

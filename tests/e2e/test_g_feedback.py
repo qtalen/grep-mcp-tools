@@ -9,6 +9,7 @@ search 带 loose_targets、invoke 的 shown_by 指向该 search、invalid 报告
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -99,6 +100,11 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
     assert startup["feedback"] is True
     assert "feedback enabled: report_mcp_usage" in proxy.stderr_text()
 
+    # B11：每次启动一个实例号，三类记录同值
+    instance = startup["instance"]
+    assert re.fullmatch(r"\d+-\d{8}T\d{6}-[0-9a-f]{6}", instance)
+    assert {record["instance"] for record in records} == {instance}
+
     session_record = next(record for record in records if record["kind"] == "session")
     assert session_record["client"] == {"name": "e2e", "version": "0"}
 
@@ -110,6 +116,9 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
         "report_mcp_usage",
     ]
     search, invoke, invalid, report = calls
+
+    # 串行调用：全部 concurrent=false
+    assert all(record["concurrent"] is False for record in calls)
 
     assert isinstance(search["loose_targets"], list)  # 键存在（本批无 loose 条目）
     assert invoke["shown_by"] == [{"seq": search["seq"], "loose": False}]

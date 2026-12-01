@@ -1,6 +1,6 @@
 # B10 round-feedback —— 轮次反馈上报
 
-> 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据待用户执行）
+> 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据 2026-12-01 到货：3 条 `reported`）
 > 形态：地基批
 
 ## 验收画面
@@ -230,7 +230,7 @@ history 裁剪到 window 起点（更早的不再需要）
  "issue_tags": ["vocab_gap", "desc_unclear"], "note": "第二个工具其实没用上，模型高估了"}
 ```
 
-- 键 = `startup_seq` + `seq`（`startup` 记录的 `seq` 在文件内唯一标识进程实例；pid 会被复用）
+- 键 = `startup_seq` + `seq`（`startup` 记录的 `seq` 在文件内唯一标识进程实例；pid 会被复用）。**B11 起改为 `(instance, seq)`**（实测 65 个 startup `seq` 全为 0，原键必然撞车；旧记录由回放编 `legacy:N`），见 B11 批次文档。
 - 只存修正值/摘要，不存对话原文；字段可只写要改的
 - 离线脚本 `--annotations PATH` 时合并：卡片同时显示模型原报与人工修正，汇总分别计数
 - 加入 `.gitignore`
@@ -239,7 +239,7 @@ history 裁剪到 window 起点（更早的不再需要）
 
 开发侧脚本，不进 wheel/sdist。`uv run python tools/feedback_replay.py <log.jsonl>... [--gap-minutes 10] [--out DIR] [--annotations PATH]`
 
-轮次切分：按 `startup` 记录分进程实例 → 进程内按 `seq` 扫 call 记录；`round_status=reported` 的 report 关闭一轮（起点取 `feedback.round_start_seq`；invalid/orphan 不关闭）；未关闭的调用按空闲间隔（`--gap-minutes`，默认 10）成段、标 `unreported`；`orphan` / `invalid` 记录单独成卡。`is_followup=true` 的相邻轮在卡片上标"承接上一轮"；`prev_round_verdict` 挂到上一轮；`topic` 相同的轮次另出一张"按话题"索引（不改变切分）。
+轮次切分：按 `startup` 记录分进程实例 → 进程内按 `seq` 扫 call 记录；**B11 起优先按 `instance` 分组，无 `instance` 的旧记录回退到 `startup` 分界并编 `legacy:N`**，见 B11 批次文档；`round_status=reported` 的 report 关闭一轮（起点取 `feedback.round_start_seq`；invalid/orphan 不关闭）；未关闭的调用按空闲间隔（`--gap-minutes`，默认 10）成段、标 `unreported`；`orphan` / `invalid` 记录单独成卡。`is_followup=true` 的相邻轮在卡片上标"承接上一轮"；`prev_round_verdict` 挂到上一轮；`topic` 相同的轮次另出一张"按话题"索引（不改变切分）。
 
 轮次卡片（Markdown，每轮一卡）：时间范围、`client`、`topic`、`user_message` 原文、调用时间线（工具 / 关键词 / 分支 / 批次 target 数 / `shown_by` / 错误）、`used_targets` 与 `tool_verdicts`、`usefulness` / `outcome` / `issue_tags`、`friction` / `notes` 原文、核对标记、上一轮裁决、人工修正（如有）。
 

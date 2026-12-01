@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -32,15 +33,24 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
+def _new_instance() -> str:
+    """每次打开日志一个实例号：pid + 本地启动时刻 + 6 位随机后缀。"""
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    return f"{os.getpid()}-{stamp}-{secrets.token_hex(3)}"
+
+
 class CallLog:
     """一个 append JSONL 文件的写入器（进程内 seq 单调）。"""
 
-    def __init__(self, path: Path, handle: TextIO) -> None:
+    def __init__(
+        self, path: Path, handle: TextIO, instance: str | None = None
+    ) -> None:
         self.path = Path(path)
         self._handle = handle
         self._lock = asyncio.Lock()
         self._seq = 0
         self._write_failures = 0
+        self.instance = instance or _new_instance()
 
     @classmethod
     def open(cls, path: str | Path) -> "CallLog":
@@ -96,6 +106,7 @@ class CallLog:
                 "seq": self._next_seq(),
                 "kind": "startup",
                 "ts": _now(),
+                "instance": self.instance,
                 "version": version,
                 "pid": os.getpid(),
                 "config_path": str(config_path),
@@ -114,6 +125,7 @@ class CallLog:
                 "seq": self._next_seq(),
                 "kind": "session",
                 "ts": _now(),
+                "instance": self.instance,
                 "protocol": protocol,
                 "client": client,
             }
@@ -135,12 +147,13 @@ class CallLog:
         loose_targets: list[str] | None = None,
         shown_by: list[dict] | None = None,
         feedback: dict | None = None,
+        concurrent: bool | None = None,
     ) -> int | None:
         """一次工具调用一行，返回写入的 ``seq``（序列化失败时 None）。
 
         ``response_limit=None`` 记全文（search/status）；invoke 传 4000。
         ``args`` 序列化后超过 ``args_limit`` 只截断日志侧，``args_chars`` 恒记总长。
-        ``loose_targets`` / ``shown_by`` / ``feedback`` 仅在传入时写（B10）。
+        ``loose_targets`` / ``shown_by`` / ``feedback`` / ``concurrent`` 仅在传入时写（B10/B11）。
         """
         limit = ARGS_LIMIT if args_limit is None else int(args_limit)
         response_text = "" if response is None else str(response)
@@ -155,6 +168,7 @@ class CallLog:
                     "seq": seq,
                     "kind": "call",
                     "ts": _now(),
+                    "instance": self.instance,
                     "tool": tool,
                     "args": args if args_chars <= limit else serialized[:limit],
                     "args_chars": args_chars,
@@ -178,6 +192,8 @@ class CallLog:
                     record["shown_by"] = shown_by
                 if feedback is not None:
                     record["feedback"] = feedback
+                if concurrent is not None:
+                    record["concurrent"] = bool(concurrent)
             except Exception as exc:  # 序列化失败同样 fail-soft，绝不伤调用
                 self._note_failure(exc)
                 return None

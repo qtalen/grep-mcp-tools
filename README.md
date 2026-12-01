@@ -316,14 +316,16 @@ grep-mcp-tools --config config.json --call-log logs/calls.jsonl
 
 One JSON object per line, three kinds:
 
-- `startup`: version, pid, config path, settings, initial health snapshot;
-- `session`: each downstream handshake (session boundaries);
-- `call`: every tool call — `seq`, timestamp, tool name, raw arguments, duration, error
-  flag and category, response length and content; `search_mcp_tool` also records a
-  structured `outcome` and `targets`.
+- `startup`: version, pid, instance, config path, settings, initial health snapshot;
+- `session`: each downstream handshake (not a conversation boundary);
+- `call`: every tool call — `seq`, timestamp, `instance`, tool name, raw arguments,
+  duration, error flag and category, response length and content; `search_mcp_tool` also
+  records a structured `outcome` and `targets`.
 
 Notes:
 
+- Every record carries `instance`, one per log opening (i.e. one per proxy start). It is
+  how offline analysis tells two proxy processes writing the same file apart.
 - The log records the config **path**, never its content (`env` / `headers` are never
   written).
 - `invoke_this_tool` arguments and results are upstream business data, recorded truncated
@@ -373,6 +375,18 @@ It prints one Markdown card per round (`reported` / `unreported` / `orphan` /
 summary includes a D-30 attribution column derived from the model's own `usefulness` /
 `outcome` — self-reported, not a judge verdict.
 
+With `--feedback`, call records also carry `concurrent` (true when another call was
+already in flight when this one started). Replay marks such rounds as **suspect
+interleave** and counts them in the summary; it does not change the round split. This
+only catches genuinely overlapping calls — alternating conversations that never overlap
+are invisible to the proxy.
+
+Annotations are keyed by `(instance, seq)`. For logs written before instance numbers
+existed, replay assigns `legacy:N` in the order the input files are read and accepts
+`{"instance": "legacy:1", "seq": ...}`; `legacy:N` is not shown on the card titles. An
+annotation that still uses the old `startup_seq` key gets a stderr warning and is not
+applied.
+
 **Privacy: this log contains raw user messages.** Enable it only for testing and
 diagnosis, keep the log local, and never commit it (`call_log.jsonl` and
 `call_log.annotations.jsonl` are git-ignored). Reports are truncated in the log
@@ -387,6 +401,10 @@ Add one entry as shown in Quick start. The proxy spawns or connects to the upstr
 itself, so the host only manages this one process.
 
 Note: v1 is **stdio only and single-client**. One proxy process per downstream process.
+Use **one conversation per proxy process**: Cherry Studio re-handshakes on nearly every
+call, so the proxy cannot tell two conversations apart inside one process. Running two
+conversations against the same process can mix their rounds; start a separate process
+(and log path) for each.
 
 ### LangChain DeepAgents
 

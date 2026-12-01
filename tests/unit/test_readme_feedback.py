@@ -25,3 +25,23 @@ def test_readme_warns_about_raw_user_messages() -> None:
 
 def test_readme_mentions_replay_script() -> None:
     assert "tools/feedback_replay.py" in read_readme()
+
+
+# ---------- B11：实例号、并发标记与运维约束 ----------
+
+
+def test_readme_documents_instance_and_concurrent() -> None:
+    text = read_readme()
+    assert "`instance`" in text
+    assert "`concurrent`" in text
+    assert "suspect interleave" in " ".join(text.split())
+
+
+def test_readme_documents_annotation_key_and_legacy() -> None:
+    text = read_readme()
+    assert "(instance, seq)" in text
+    assert "legacy:N" in text
+
+
+def test_readme_states_one_conversation_per_process() -> None:
+    assert "one conversation per proxy process" in read_readme()

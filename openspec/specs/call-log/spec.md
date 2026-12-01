@@ -213,7 +213,7 @@ search/status 的响应 SHALL 记全文；invoke 的响应 SHALL 截断至 4000 
 
 ### Requirement: 上报通道日志字段
 
-`startup` 记录 SHALL 恒含 `feedback`（bool，表示 `--feedback` 开关状态）；`session` 记录 SHALL 恒含 `client`（`{name, version}` 对象，取自握手 clientInfo，取不到记 null）。`--feedback` 开启时，`search_mcp_tool` 的 call 记录 SHALL 含并列的 `loose_targets`（批次中 `[loose]` 补充条目的 `server__tool` 列表），`invoke_this_tool` 的 call 记录 SHALL 含 `shown_by`（本进程内该 target 曾出现的 search `seq` 列表，每项含 `loose` 布尔标记，取调用时刻之前的快照）；关闭时 MUST NOT 写这两个字段，其余记录形状与既有契约一致。
+`startup` 记录 SHALL 恒含 `feedback`（bool，表示 `--feedback` 开关状态）；`session` 记录 SHALL 恒含 `client`（`{name, version}` 对象，取自握手 clientInfo，取不到记 null）。`--feedback` 开启时，`search_mcp_tool` 的 call 记录 SHALL 含并列的 `loose_targets`（批次中 `[loose]` 补充条目的 `server__tool` 列表），`invoke_this_tool` 的 call 记录 SHALL 含 `shown_by`（本进程内该 target 曾出现的 search `seq` 列表，每项含 `loose` 布尔标记，取调用时刻之前的快照）；关闭时 MUST NOT 写这两个字段；`instance` 按「日志实例号与并发标记」要求恒写，其余记录形状与既有契约一致。
 
 #### Scenario: startup 标开关状态
 
@@ -238,4 +238,28 @@ search/status 的响应 SHALL 记全文；invoke 的响应 SHALL 截断至 4000 
 #### Scenario: 关闭时无反馈字段
 
 - **WHEN** 以 `--call-log` 单独启动并产生 search/invoke
-- **THEN** 两类记录都不含 `loose_targets` / `shown_by`
+- **THEN** 两类记录都不含 `loose_targets` / `shown_by`，但仍含 `instance`
+
+### Requirement: 日志实例号与并发标记
+
+调用日志开启时，`startup` / `session` / `call` 记录 SHALL 恒含 `instance`（每次打开日志一个，即每次代理启动一个；同一次打开内各行同值、跨进程不撞；格式 `<pid>-<YYYYMMDDTHHMMSS>-<6 hex>`，不以 `legacy:` 开头）。`--feedback` 开启时，`call` 记录 SHALL 含 `concurrent`（bool，本调用开始时另有调用在飞）；`--call-log` 单独使用时 MUST NOT 写 `concurrent`。关闭日志时 MUST NOT 生成实例号或写这些字段。
+
+#### Scenario: 实例号恒写三类记录
+
+- **WHEN** 以 `--call-log` 单独启动并产生 session 与 call
+- **THEN** `startup`、`session`、`call` 三类记录都含同一个 `instance`，且格式匹配 `<pid>-<YYYYMMDDTHHMMSS>-<6 hex>`
+
+#### Scenario: 同进程两次打开实例号不同
+
+- **WHEN** 同一进程内先后两次打开日志（同一 pid、同一秒）
+- **THEN** 两个 `CallLog` 的 `instance` 不同
+
+#### Scenario: 并发标记仅在反馈开启时写
+
+- **WHEN** 分别以 `--call-log` 与 `--feedback` 启动并产生调用
+- **THEN** `--feedback` 的 call 记录含布尔 `concurrent`；`--call-log` 单独的 call 记录不含该字段
+
+#### Scenario: 关闭日志零字段
+
+- **WHEN** 既未提供 `--call-log` 也未提供 `--feedback`
+- **THEN** 不创建日志文件，任何记录都不含 `instance` / `concurrent`

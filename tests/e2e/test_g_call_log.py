@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -69,6 +70,12 @@ def test_enabled_writes_parseable_records(tmp_path: Path) -> None:
     assert str(startup["config_path"]).endswith("config.json")
     assert "hr" in startup["servers"]
     assert "call log enabled" in proxy.stderr_text()
+
+    # B11：每次启动一个实例号，三类记录同值；单独 --call-log 不写 concurrent
+    instance = startup["instance"]
+    assert re.fullmatch(r"\d+-\d{8}T\d{6}-[0-9a-f]{6}", instance)
+    assert {record["instance"] for record in records} == {instance}
+    assert all("concurrent" not in record for record in records)
 
     sessions = [record for record in records if record["kind"] == "session"]
     assert sessions and sessions[0]["protocol"] == PROTOCOL_VERSION

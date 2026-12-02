@@ -28,12 +28,13 @@ def test_threshold_boundary_inclusive():
     assert len(response.tools) == 3
 
 
-def test_over_threshold_rejects_with_count():
+def test_over_threshold_returns_sample_with_count():
     tools = [row("s", f"tool_{i}", "region report", line_no=i + 1) for i in range(4)]
     response = search(["region"], make_ctx(tools, threshold=3))
     assert response.kind == "over_threshold"
     assert response.total_matches == 4
-    assert response.tools == ()  # 拒绝路径不做全量格式化
+    assert len(response.tools) == 3  # min(fallback_sample_size, threshold)
+    assert "Showing 3 of 4 — a sample, not the full set" in response.text
     assert "4" in response.text
     assert "Narrow" in response.text or "narrow" in response.text
 

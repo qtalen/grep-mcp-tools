@@ -1,4 +1,4 @@
-"""4.5 性能预算单测（契约：1000+ 工具 <200ms；拒绝路径快速返回）。"""
+"""4.5 性能预算单测（契约：1000+ 工具 <200ms；超量样品路径只格式化样品）。"""
 
 from __future__ import annotations
 
@@ -43,12 +43,13 @@ def test_thousand_plus_tools_search_within_budget():
     assert elapsed < 0.200, f"search took {elapsed * 1000:.1f}ms, budget is 200ms"
 
 
-def test_over_threshold_path_skips_formatting():
+def test_over_threshold_path_formats_sample_only():
     tools = build_large_index()
     ctx = make_ctx(tools, threshold=30)
     started = time.perf_counter()
     response = search(["region"], ctx)
     elapsed = time.perf_counter() - started
     assert response.kind == "over_threshold"
-    assert response.tools == ()
-    assert elapsed < 0.200, f"rejection path took {elapsed * 1000:.1f}ms"
+    assert len(response.tools) == 10  # min(fallback_sample_size, threshold)
+    assert "Showing 10 of 1200 — a sample, not the full set" in response.text
+    assert elapsed < 0.200, f"sample path took {elapsed * 1000:.1f}ms"

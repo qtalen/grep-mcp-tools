@@ -236,7 +236,7 @@ def test_partial_branch_renders_param_descriptions():
     assert "参数乙说明" in response.text
 
 
-def test_over_threshold_lists_no_params():
+def test_over_threshold_lists_sample_params():
     tools = [
         row(
             "hr",
@@ -252,5 +252,6 @@ def test_over_threshold_lists_no_params():
     ]
     response = search(["leave"], make_ctx(tools, threshold=2))
     assert response.kind == "over_threshold"
-    assert "params:" not in response.text
-    assert "  - " not in response.text
+    assert len(response.tools) == 2
+    assert response.text.count("params:") == 2
+    assert "  - x (string, optional) - 参数说明" in response.text

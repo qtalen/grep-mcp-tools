@@ -243,9 +243,9 @@ default).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `threshold` | int ≥ 1 | `30` | Maximum number of search results; above this the proxy refuses to list and asks the agent to narrow the query. |
+| `threshold` | int ≥ 1 | `30` | Maximum number of full results; above this the proxy returns a cross-family sample (at most `min(fallback_sample_size, threshold)`) and asks the agent to narrow the query. |
 | `refresh_interval` | int ≥ 1 | `600` | Seconds between timed refreshes (which also heal dead upstreams). |
-| `fallback_sample_size` | int ≥ 1 | `10` | Maximum samples in the OR-fallback / keyword-split layer when an AND search finds nothing. |
+| `fallback_sample_size` | int ≥ 1 | `10` | Maximum samples in the OR-fallback / keyword-split layer when an AND search finds nothing; also caps the over-threshold sample. |
 | `description_max_servers` | int ≥ 1 | `15` | Maximum number of services listed in the injected description; beyond it the list is truncated and marked `(of M)`. |
 | `handshake_timeout` | int ≥ 1 | `10` | Upstream handshake timeout in seconds, also used when re-spawning on refresh. |
 | `index_dir` | string / null | `null` | Index directory. `null` means `tools_index/` next to the config file; a relative path is resolved against the config file's directory. |
@@ -271,8 +271,8 @@ to the `hr` service).
 | Hit situation | Behavior |
 |---|---|
 | AND matches 1..`threshold` | Full definition list, each with a copyable target, parameter types and descriptions; destructive tools are marked `[destructive]`. |
-| AND matches 0, some keywords match | Partial samples (sorted by number of matched keywords, at most `fallback_sample_size`), plus per-keyword hit counts such as `Keyword hits: invoice=35, archive=0`; CJK compound words also get fragment matches marked `[loose]`. |
-| AND matches more than `threshold` | No list; a message to add keywords or a server name. |
+| AND matches 0, some keywords match | Partial samples (at most `fallback_sample_size`; ordered by matched-keyword count, or spread across keywords and families when truncated), plus per-keyword hit counts such as `Keyword hits: invoice=35, archive=0`; CJK compound words also get fragment matches marked `[loose]`. |
+| AND matches more than `threshold` | A cross-family sample (at most `min(fallback_sample_size, threshold)`), a `Showing S of T — a sample, not the full set` header, family counts, and a message to add keywords or a server name. |
 | Nothing matches | A signpost of available services with their tool counts, plus usage hints. |
 | Empty keywords | Usage hint plus the service list. |
 
@@ -397,9 +397,23 @@ existed, replay assigns `legacy:N` in the order the input files are read and acc
 annotation that still uses the old `startup_seq` key gets a stderr warning and is not
 applied.
 
+Effect ledger (also not part of the wheel):
+
+```bash
+uv run python tools/log_metrics.py --log call_log.jsonl
+uv run python tools/log_metrics.py --log call_log.jsonl --baseline-before 2026-12-02T00:00:00+08:00
+uv run python tools/log_metrics.py --log call_log.jsonl --append
+```
+
+It prints the fixed metrics vocabulary from `docs/design/metrics.md` and, with
+`--baseline-before`, a before/after table with deltas. `--append` writes one JSON line to
+`call_log.metrics.jsonl` next to the log unless a path is given; existing lines are never
+rewritten. Rounds use the same `reported`-closes / 600-second-idle split as the replay
+script.
+
 **Privacy: this log contains raw user messages.** Enable it only for testing and
-diagnosis, keep the log local, and never commit it (`call_log.jsonl` and
-`call_log.annotations.jsonl` are git-ignored). Reports are truncated in the log
+diagnosis, keep the log local, and never commit it (`call_log.jsonl`,
+`call_log.annotations.jsonl` and `call_log.metrics.jsonl` are git-ignored). Reports are truncated in the log
 (20000 characters of arguments, 2000 of response), while the downstream agent still sees
 the full response.
 

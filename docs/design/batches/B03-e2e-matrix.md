@@ -70,7 +70,7 @@ B03 补齐：
 
 **E 协议与生命周期（5 例 + 6 另加）**：全程 stdout 零污染（裸行 JSON-RPC 客户端：全程 stdout 每行可解析为 JSON-RPC；stderr 才有日志）；initialize→tools/list→call_tool 全链路；长会话几十次调用无状态泄漏（行为稳定口径：50+ 混合调用全绿、搜索前后一致；不做内存剖析）；客户端断开 → 代理与 stdio 上游子进程全部退出无孤儿（Windows 专项；PID 文件 + ctypes 判活——本机 PowerShell 无输出、wmic 缺失，不用进程表扫描）；搜索进行时索引重写读不到半行。另加：刷新自愈用例（启动挂→刷新后可搜；`refresh_interval: 1` 控预算，`wait_until` 轮询 stderr 失败行/搜索可见性，deadline 给足）、新代协议用例（`Client` 默认 `mode=auto` 经 `server/discover` 探测协商 2026-07-28，`listen(tools_list_changed=True)` 订阅 → 触发清单变化后收到 `ToolsListChanged`、重拉 tools/list 见新 roster，验证 B02 注入的 SubscriptionBus；roster 变化由 mutable 状态文件触发）、旧代协议通知用例（`Client(mode=legacy)` 强制 initialize 握手，`message_handler` 观察 `notifications/tools/list_changed` → 重拉 tools/list 见新 roster，覆盖真实下游所在路径）、退出耗时用例（不可达 Streamable HTTP 上游在 config，下游断开后代理进程应在阈值内退出，验证 `terminate_on_close=False` 不拖 30s，见 D-27；阈值给足 Windows 余量）、DeepAgents 拉起形态用例（按 langchain-mcp-adapters 的 command/args 形态 spawn）、`_status.json` 断言用例（字段齐全、与注册表一致，tmp+rename 原子性）。
 
-**F 规模冒烟（3 例）**：1000+ 工具索引搜索满足性能预算（fleet_gen `--count 1000`，预算值见 architecture 契约）；单工具 50KB 巨型 schema 不崩（gizmos）；大索引下拒绝路径快速返回（不做全量格式化）。
+**F 规模冒烟（3 例）**：1000+ 工具索引搜索满足性能预算（fleet_gen `--count 1000`，预算值见 architecture 契约）；单工具 50KB 巨型 schema 不崩（gizmos）；大索引下超量样品路径快速返回（只格式化样品，不做全量格式化；B12/D-41）。
 
 ## B03 内嵌的产品改动
 

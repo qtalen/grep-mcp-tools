@@ -244,17 +244,17 @@ def test_threshold_at_limit_returns(
     ]
 
 
-def test_threshold_over_limit_rejects(
+def test_threshold_over_limit_returns_sample(
     launch: "Callable[..., Variant]",
 ) -> None:
-    """阈值 T+1 拒绝：命中 4 > 阈值 3 → 只报命中数与收窄提示，不列结果。"""
+    """阈值 T+1：命中 4 > 阈值 3 → 返回 3 条样品 + 收窄提示。"""
     variant = _itops_variant(launch, threshold=3)
     text = _search(variant.session, ["region"])
     assert "Too many matches: 4 tools match [region] (threshold: 3)." in text
-    assert "No results were listed." in text
+    assert "Showing 3 of 4 — a sample, not the full set." in text
     assert "Narrow the search: add more keywords, or include a connected service name" in text
     assert "to scope the search" in text
-    assert _targets(text) == []
+    assert len(_targets(text)) == 3
 
 
 def test_threshold_raised_returns_previous_rejection(

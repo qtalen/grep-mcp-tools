@@ -30,9 +30,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   splitting is unchanged.
 - Annotation keys moved from `(startup_seq, seq)` to `(instance, seq)`; replay warns on
   stderr for the old key instead of silently applying it.
+- `tools/log_metrics.py` (not shipped in the wheel): offline effect ledger. It computes the
+  fixed metric vocabulary from `call_log.jsonl`, supports time windows and
+  `--baseline-before` comparison, and appends one fixed-schema JSON line (default
+  `call_log.metrics.jsonl` next to the log). It reuses the replay round split.
 
 ### Changed
 
+- AND searches above `threshold` no longer return an empty rejection: the proxy returns a
+  cross-family sample (at most `min(fallback_sample_size, threshold)`) with a
+  `Showing S of T — a sample, not the full set` header and family counts, then the narrow
+  hint. Truncated OR-fallback samples rotate across keywords and families instead of taking
+  the first N by position; untruncated partial responses stay byte-identical. **This is a
+  visible behavior change for clients that relied on the old empty rejection.**
 - Feedback calibration after the first real-client logs: the pointer text is now a separate
   paragraph (after the tool blurb for `invoke_this_tool`, before the service list for
   `search_mcp_tool`); `session.client` also reads the modern

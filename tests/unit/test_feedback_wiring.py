@@ -29,6 +29,7 @@ from grep_mcp_tools.health import HealthRegistry
 from grep_mcp_tools.index import write_tools_index
 from grep_mcp_tools.search import SearchResponse
 from grep_mcp_tools.server import SEARCH_TRIGGER_TEXT, ProxyServer
+from tests.unit.search_helpers import row
 
 LOOSE_TOOLS = [
     Tool(
@@ -284,6 +285,38 @@ async def test_search_and_invoke_records_carry_feedback_fields(tmp_path: Path) -
     search, invoke = calls
     assert search["loose_targets"] == ["hr__concept_hold"]
     assert invoke["shown_by"] == [{"seq": search["seq"], "loose": True}]
+
+
+async def test_over_threshold_sample_invoke_links_shown_by(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+    sample = row("hr", "concept_hold", "持有该概念的基金列表")
+
+    async def fake_search(keywords: list[str]) -> SearchResponse:
+        return SearchResponse(
+            kind="over_threshold",
+            tools=(sample,),
+            total_matches=3,
+            text="sample response",
+        )
+
+    proxy.search = fake_search  # type: ignore[method-assign]
+    async with Client(proxy.mcp) as client:
+        await client.call_tool("search_mcp_tool", {"keywords": ["基金"]})
+        await client.call_tool(
+            "invoke_this_tool", {"target": "hr__concept_hold", "params": {}}
+        )
+    log.close()
+
+    calls = [
+        record
+        for record in read_records(tmp_path / "call.jsonl")
+        if record["kind"] == "call"
+    ]
+    search, invoke = calls
+    assert search["outcome"] == {"branch": "over_threshold", "hits": 3}
+    assert search["targets"] == ["hr__concept_hold"]
+    assert invoke["shown_by"] == [{"seq": search["seq"], "loose": False}]
 
 
 async def test_invoke_of_never_shown_target_records_empty_list(tmp_path: Path) -> None:

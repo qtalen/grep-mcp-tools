@@ -103,7 +103,7 @@ def write_demo_config(root: Path, fleet_port: int, itops_port: int, docs_port: i
             },
         },
         "settings": {
-            "threshold": 5,  # 演示值：region 植入 6+ 工具即触发超量路径
+            "threshold": 5,  # 演示值：region 植入 6+ 工具即触发超量样品路径
             "handshake_timeout": 15,
             "refresh_interval": 30,  # 演示节奏：一轮刷新 30s（开发/测试期统一值）
             "index_dir": str(root / "tools_index"),

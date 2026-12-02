@@ -1,7 +1,7 @@
-"""F 区规模冒烟（tasks 9.1）：1000+ 工具预算、50KB schema、大索引拒绝路径。
+"""F 区规模冒烟（tasks 9.1）：1000+ 工具预算、50KB schema、大索引超量样品路径。
 
-依据：architecture『性能预算』——1000+ 工具索引搜索 <200ms、超量拒绝路径
-不做全量格式化且快速返回；批次文档『F 规模冒烟（3 例）』。
+依据：architecture『性能预算』——1000+ 工具索引搜索 <200ms、超量样品路径
+只格式化样品且快速返回；批次文档『F 规模冒烟（3 例）』。
 
 计时纪律：只包住 `call_tool` 本身（进程拉起/索引写盘在计时外），先热身一次
 再测量，阈值按 Windows 抖动放宽处理（预算 200ms 为断言界）。
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 FLEET_COUNT = 1000
 
-# architecture：1000+ 工具索引搜索 <200ms；拒绝路径同样不做全量格式化。
+# architecture：1000+ 工具索引搜索 <200ms；超量样品路径同样只格式化样品。
 SEARCH_BUDGET_SECONDS = 0.2
 REJECT_BUDGET_SECONDS = 0.2
 
@@ -132,10 +132,10 @@ def test_huge_schema_survives(launch: Callable[..., "Variant"]) -> None:
     assert _text_of(result).strip() == "ok"
 
 
-def test_large_index_over_threshold_rejects_fast(
+def test_large_index_over_threshold_returns_sample_fast(
     launch: Callable[..., "Variant"],
 ) -> None:
-    """1000 命中 > 阈值 30：直接返回拒绝文本（含命中数）且 <200ms。"""
+    """1000 命中 > 阈值 30：返回 10 条样品（含命中数）且 <200ms。"""
     variant = _launch_fleet(launch)
     _wait_index_count(variant.index_dir, "fleet_gen", FLEET_COUNT)
 
@@ -153,10 +153,13 @@ def test_large_index_over_threshold_rejects_fast(
     text = _text_of(result)
     assert "Too many matches: 1000 tools match [report]" in text
     assert "threshold: 30" in text
-    assert "No results were listed" in text
-    # 拒绝路径不做全量格式化：正文里不出现任何工具 target
-    assert "fleet_gen__region_" not in text
+    assert "Showing 10 of 1000 — a sample, not the full set." in text
+    # 只格式化样品：正文里恰好 10 条 target 行（Families 行不计）。
+    target_lines = [
+        line for line in text.splitlines() if line.startswith("fleet_gen__region_")
+    ]
+    assert len(target_lines) == 10
     assert elapsed < REJECT_BUDGET_SECONDS, (
-        f"over-threshold rejection took {elapsed * 1000:.0f}ms "
+        f"over-threshold sample took {elapsed * 1000:.0f}ms "
         f"(budget {REJECT_BUDGET_SECONDS * 1000:.0f}ms)"
     )

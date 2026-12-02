@@ -176,10 +176,13 @@ def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchR
         return _empty_keywords_response(ctx)
 
     folded = [(tool, tool.raw_line.casefold()) for tool in ctx.tools]
+    folded_by_id = {id(tool): line for tool, line in folded}
 
     and_hits = [tool for tool, line in folded if all(k in line for k in normalized)]
     if len(and_hits) > ctx.threshold:
-        return _over_threshold_response(len(and_hits), normalized, ctx)
+        return _over_threshold_response(
+            len(and_hits), normalized, ctx, and_hits, folded_by_id
+        )
     if and_hits:
         ordered = sorted(and_hits, key=lambda t: (t.server, t.line_no))
         return SearchResponse(
@@ -216,18 +219,35 @@ def search(keywords: list[str] | tuple[str, ...], ctx: SearchContext) -> SearchR
 
     if scored or loose_scored:
         scored.sort(key=lambda pair: (-pair[0], pair[1].server, pair[1].line_no))
-        shown = scored[: ctx.fallback_sample_size]
-        remaining = ctx.fallback_sample_size - len(shown)
-        loose_shown = loose_scored[:remaining] if remaining > 0 else []
+        truncated = len(scored) > ctx.fallback_sample_size
+        if truncated:
+            shown_tools = _select_sample(
+                [tool for _count, tool in scored],
+                normalized,
+                ctx.fallback_sample_size,
+                folded_by_id=folded_by_id,
+            )
+        else:
+            shown_tools = [
+                tool for _count, tool in scored[: ctx.fallback_sample_size]
+            ]
+        remaining = ctx.fallback_sample_size - len(shown_tools)
+        loose_shown = [
+            tool for _count, tool in loose_scored[:remaining]
+        ] if remaining > 0 else []
         return SearchResponse(
             kind="partial",
-            tools=tuple(tool for _count, tool in shown)
-            + tuple(tool for _count, tool in loose_shown),
+            tools=tuple(shown_tools) + tuple(loose_shown),
             total_matches=len(scored),
             text=_render_partial(
-                shown, len(scored), normalized, loose_shown, keyword_hits=keyword_hits
+                shown_tools,
+                len(scored),
+                normalized,
+                loose_shown,
+                keyword_hits=keyword_hits,
+                truncated=truncated,
             ),
-            loose_tools=tuple(tool for _count, tool in loose_shown),
+            loose_tools=tuple(loose_shown),
         )
 
     return _signpost_response(normalized, ctx)
@@ -248,6 +268,163 @@ def _normalize_keywords(keywords: list[str] | tuple[str, ...]) -> list[str]:
         if folded not in normalized:
             normalized.append(folded)
     return normalized
+
+
+# ---------- 样品选择器（D-41） ----------
+
+
+def _family_key(tool: IndexedTool) -> tuple[str, str]:
+    """家族 = (服务名, name 按下划线切前两段)；无下划线用整个 name。"""
+    parts = tool.name.split("_")
+    family = "_".join(parts[:2]) if len(parts) >= 2 else tool.name
+    return (tool.server, family)
+
+
+def _field_score(tool: IndexedTool, hit_set: frozenset[str]) -> int:
+    """每个命中词取其最高命中字段权重后求和（name 4 / title 3 / description 2 / 其它 1）。"""
+    name = tool.name.casefold()
+    title = (tool.title or "").casefold()
+    description = (tool.description or "").casefold()
+    score = 0
+    for keyword in hit_set:
+        if keyword in name:
+            score += 4
+        elif keyword in title:
+            score += 3
+        elif keyword in description:
+            score += 2
+        else:
+            score += 1
+    return score
+
+
+def _select_sample(
+    candidates: list[IndexedTool] | tuple[IndexedTool, ...],
+    keywords: list[str],
+    limit: int,
+    *,
+    folded_by_id: dict[int, str] | None = None,
+) -> list[IndexedTool]:
+    """两个入口共用的样品选择器（纯函数、确定性）。
+
+    覆盖预取 → 按 |hit_set| 分层降序 → 层内关键词轮转 → 家族新鲜度
+    （只看命中当前词的已露面行）→ 字段分 → (server, line_no)。
+    输出顺序为层降序；同层 reserved 行在前，其余按选择顺序。
+    """
+    if limit <= 0:
+        return []
+
+    unique: list[IndexedTool] = []
+    seen_ids: set[int] = set()
+    for tool in candidates:
+        key = id(tool)
+        if key in seen_ids:
+            continue
+        seen_ids.add(key)
+        unique.append(tool)
+
+    info: dict[int, tuple[frozenset[str], int, tuple[str, str]]] = {}
+    for tool in unique:
+        folded = (
+            folded_by_id[id(tool)]
+            if folded_by_id is not None and id(tool) in folded_by_id
+            else tool.raw_line.casefold()
+        )
+        hit_set = frozenset(k for k in keywords if k in folded)
+        info[id(tool)] = (hit_set, _field_score(tool, hit_set), _family_key(tool))
+
+    def hits(tool: IndexedTool) -> frozenset[str]:
+        return info[id(tool)][0]
+
+    def score(tool: IndexedTool) -> int:
+        return info[id(tool)][1]
+
+    def family(tool: IndexedTool) -> tuple[str, str]:
+        return info[id(tool)][2]
+
+    selected_ids: set[int] = set()
+    reserved: list[IndexedTool] = []
+
+    # ① 覆盖预取：每个有候选且尚未被已选行覆盖的关键词保底 1 条。
+    for keyword in keywords:
+        if len(reserved) >= limit:
+            break
+        if any(keyword in hits(tool) for tool in reserved):
+            continue
+        pool = [
+            tool
+            for tool in unique
+            if id(tool) not in selected_ids and keyword in hits(tool)
+        ]
+        if not pool:
+            continue
+        best = min(
+            pool,
+            key=lambda tool: (
+                -len(hits(tool)),
+                -score(tool),
+                tool.server,
+                tool.line_no,
+            ),
+        )
+        reserved.append(best)
+        selected_ids.add(id(best))
+
+    # ② 按层降序、层内关键词轮转；家族新鲜度按命中当前词的已露面行计算。
+    layers = sorted(
+        {len(hits(tool)) for tool in unique} | {len(hits(tool)) for tool in reserved},
+        reverse=True,
+    )
+    seen_families: dict[str, set[tuple[str, str]]] = {
+        keyword: set() for keyword in keywords
+    }
+    for tool in reserved:
+        for keyword in hits(tool):
+            seen_families[keyword].add(family(tool))
+
+    picks: list[IndexedTool] = []
+    for layer in layers:
+        layer_pool = [
+            tool
+            for tool in unique
+            if id(tool) not in selected_ids and len(hits(tool)) == layer
+        ]
+        while len(reserved) + len(picks) < limit:
+            progressed = False
+            for keyword in keywords:
+                if len(reserved) + len(picks) >= limit:
+                    break
+                candidates_for_keyword = [
+                    tool
+                    for tool in layer_pool
+                    if id(tool) not in selected_ids and keyword in hits(tool)
+                ]
+                if not candidates_for_keyword:
+                    continue
+                fresh = [
+                    tool
+                    for tool in candidates_for_keyword
+                    if family(tool) not in seen_families[keyword]
+                ]
+                pool = fresh or candidates_for_keyword
+                best = min(
+                    pool,
+                    key=lambda tool: (-score(tool), tool.server, tool.line_no),
+                )
+                picks.append(best)
+                selected_ids.add(id(best))
+                for hit_keyword in hits(best):
+                    seen_families[hit_keyword].add(family(best))
+                progressed = True
+            if not progressed:
+                break
+
+    # ③ 输出：层降序，同层 reserved 在前，其余按选择顺序。
+    ordered: list[IndexedTool] = []
+    for layer in layers:
+        ordered.extend(tool for tool in reserved if len(hits(tool)) == layer)
+        ordered.extend(tool for tool in picks if len(hits(tool)) == layer)
+    return ordered
 
 
 # ---------- 拆词补充层（D-36） ----------
@@ -354,39 +531,78 @@ def _render_matches(tools: list[IndexedTool], keywords: list[str]) -> str:
 
 
 def _render_partial(
-    shown: list[tuple[int, IndexedTool]],
+    shown: list[IndexedTool],
     total: int,
     keywords: list[str],
-    loose_shown: list[tuple[int, IndexedTool]] | tuple = (),
+    loose_shown: list[IndexedTool] | tuple = (),
     *,
     keyword_hits: dict[str, int],
+    truncated: bool = False,
 ) -> str:
     header = (
         f"Partial match: no tool matched all keywords [{', '.join(keywords)}]. "
         f"Showing {len(shown)} of {total} tools matching at least one keyword, "
     )
-    if loose_shown:
-        noun = "match" if len(loose_shown) == 1 else "matches"
-        header += f"plus {len(loose_shown)} loose fragment {noun}, "
-    header += "sorted by match count (best first)."
+    if truncated:
+        header += "spread across keywords (best first)."
+    else:
+        if loose_shown:
+            noun = "match" if len(loose_shown) == 1 else "matches"
+            header += f"plus {len(loose_shown)} loose fragment {noun}, "
+        header += "sorted by match count (best first)."
     hits_line = "Keyword hits: " + ", ".join(
         f"{keyword}={keyword_hits[keyword]}" for keyword in keywords
     )
-    body_parts = [_render_tool(tool) for _count, tool in shown]
-    body_parts += [_render_tool(tool, loose=True) for _count, tool in loose_shown]
+    body_parts = [_render_tool(tool) for tool in shown]
+    body_parts += [_render_tool(tool, loose=True) for tool in loose_shown]
     return f"{header}\n{hits_line}\n\n" + "\n\n".join(body_parts)
 
 
 def _over_threshold_response(
-    total: int, keywords: list[str], ctx: SearchContext
+    total: int,
+    keywords: list[str],
+    ctx: SearchContext,
+    and_hits: list[IndexedTool],
+    folded_by_id: dict[int, str],
 ) -> SearchResponse:
-    text = (
-        f"Too many matches: {total} tools match [{', '.join(keywords)}] "
-        f"(threshold: {ctx.threshold}). No results were listed.\n"
-        "Narrow the search: add more keywords, or include a connected service "
-        "name to scope the search."
+    limit = min(ctx.fallback_sample_size, ctx.threshold)
+    sample = _select_sample(
+        and_hits, keywords, limit, folded_by_id=folded_by_id
     )
-    return SearchResponse(kind="over_threshold", total_matches=total, text=text)
+
+    family_counts: dict[tuple[str, str], int] = {}
+    for tool in and_hits:
+        key = _family_key(tool)
+        family_counts[key] = family_counts.get(key, 0) + 1
+    ordered_families = sorted(
+        family_counts.items(), key=lambda item: (-item[1], item[0][0], item[0][1])
+    )
+    family_parts = [
+        f"{server}__{family} ×{count}"
+        for (server, family), count in ordered_families[:8]
+    ]
+    if len(ordered_families) > 8:
+        family_parts.append("...")
+
+    lines = [
+        f"Too many matches: {total} tools match [{', '.join(keywords)}] "
+        f"(threshold: {ctx.threshold}). Showing {len(sample)} of {total} — "
+        "a sample, not the full set.",
+        "Narrow the search: add more keywords, or include a connected service "
+        "name to scope the search.",
+    ]
+    if family_parts:
+        lines.append("Families: " + ", ".join(family_parts))
+    body = "\n\n".join(_render_tool(tool) for tool in sample)
+    text = "\n".join(lines)
+    if body:
+        text += "\n\n" + body
+    return SearchResponse(
+        kind="over_threshold",
+        tools=tuple(sample),
+        total_matches=total,
+        text=text,
+    )
 
 
 def _signpost_response(keywords: list[str], ctx: SearchContext) -> SearchResponse:

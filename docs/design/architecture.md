@@ -52,17 +52,20 @@ search_mcp_tool(keywords) -->
                                 参数逐行列出 名+类型+参数描述,描述折叠单行、
                                 完整渲染不截断——枚举/取值范围等约束随描述
                                 可见,一次搜索即可构造合法 invoke, D-34)
-  AND=0, OR>0 或片段>0       --> 整串 OR 样品(按命中词数排序, 标注 partial
-                                match) + 拆词片段补充(整串池未含的工具, 行尾
-                                标 [loose]; 整串池恒在前, 补充池按命中片段数
-                                降序、位置序; 样品合计 ≤ fallback_sample_size;
-                                D-36); 每条渲染同上; header 后另起一行
+  AND=0, OR>0 或片段>0       --> 未截断: 整串 OR 样品(按命中词数排序, 标注
+                                partial match) + 拆词片段补充(整串池未含的
+                                工具, 行尾标 [loose]; 整串池恒在前, 补充池按
+                                命中片段数降序、位置序; 样品合计 ≤
+                                fallback_sample_size; D-36); 截断: 整串池按
+                                样品选择器取样, header 标 spread across
+                                keywords; 每条渲染同上; header 后另起一行
                                 逐关键词报整串命中数(含 0, D-39)
   AND=0, OR=0, 片段=0        --> 服务名路标(仅 live 服务: 名+工具数; 有死者加
                                 一行 "(k unavailable -- run check_mcp_status)")
                                 + 用法提示; live=0 --> 警告语气 + 强指针
-  命中 > 阈值                --> 不返回列表, 提示收窄(报命中数 N, 建议加词
-                                或带已连接服务名收窄)
+  命中 > 阈值                --> 返回跨家族样品(上限 min(fallback_sample_size,
+                                阈值), header 报 Showing S of T + Families 行,
+                                提示收窄; D-41; 样品每条完整定义含参数)
   空关键词                    --> 用法提示 + 服务方向(live 名单 + 不可达计数行)
 
 健康通道:
@@ -138,25 +141,27 @@ invoke_this_tool(target, params) --> target 解析(见契约) -->
 
 | 键 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `threshold` | int | 30 | 搜索结果返回上限；超过则拒绝返回列表并提示收窄 |
+| `threshold` | int | 30 | 搜索结果返回上限；AND 命中超过则返回跨家族样品（样品上限 = min(`fallback_sample_size`, 本键)）并提示收窄 |
 | `refresh_interval` | int | 600 | 定时刷新间隔（秒） |
-| `fallback_sample_size` | int | 10 | AND=0 时 OR 兜底返回的样品条数 |
+| `fallback_sample_size` | int | 10 | AND=0 时 OR 兜底/拆词补充的样品条数；同时封顶超量样品（超量实际上限 = min(本键, `threshold`)） |
 | `description_max_servers` | int | 15 | description 注入服务清单上限，超出降级为部分+总数 |
 | `handshake_timeout` | int | 10 | 上游握手超时（秒），适用握手与刷新重拉两阶段（重拉超时按失败走同回合自愈） |
 | `index_dir` | str | null | 索引目录；null = config 同目录下 `tools_index/`；相对路径按 config 文件同目录解析（防不同 cwd 产生两套索引） |
 
 - **JSONL 记录字段**：`server`、`name`、`title`、`description`、`inputSchema`、`annotations`（readOnlyHint/destructiveHint 等破坏性提示必须保留，下游靠它判断工具能否随便调）。`server` 字段兼职搜索的作用域关键词：服务名可与其他关键词组合，搜索即收窄到该服务内（不设独立作用域模式）。
 - **匹配域**：索引行**原始 JSON 整行文本**（真·grep；覆盖 server/name/title/description/inputSchema 参数名与参数描述等全部字段值）。服务名关键词只是"恰好命中 server 字段"，不设独立作用域模式。已知噪音：字段名与 schema 结构词（如 "string"、"name"）命中一切——接受（D-22）。
-- **匹配语义**：大小写不敏感、子串、非正则（正则元字符按字面处理）；多关键词 AND 优先，AND=0 时 OR 兜底排序（标注 partial match）；排序定死——**OR 主键=命中词数降序，同分并列按（服务文件名, 行号）；AND 下命中词数为常数 N，退化为纯（服务文件名, 行号）位置序**——保证确定性。
-- **拆词补充层（D-36）**：仅 AND=0 路径生效。关键词按 CJK/ASCII 连续段切分后再拆片段——CJK 段（U+4E00–U+9FFF）长度 ≥3 按 2-gram 滑窗（"概念板块"→概念/念板/板块）、长度 1–2 保留整段，ASCII 段按非字母数字边界（空格/`_`/`-`/`.`/`/`）与 camelCase 边界（小写/数字→大写）拆，片段长度 ≥2，全部关键词片段合并去重为集合；片段按大小写不敏感子串匹配索引行。整串命中池优先且排序不变；**补充池 = 片段命中 ∧ 不在整串 OR 命中全集（非样品）**，追加在后、行尾标 `[loose]`；两池合计 ≤ `fallback_sample_size`（整串命中数 ≥ 上限时补充层为 0 条）；补充池排序=命中片段数降序，同分按（服务文件名, 行号）。`total_matches` 与调用日志 `outcome.hits` 维持整串 OR 命中总数口径，补充条数只在响应文本另报。整串与片段皆空才进路标。`over_threshold` 只按 AND 整串命中数判定，不受片段影响；响应 `kind` 仍为 `partial`（D-32 词表不变）。
+- **匹配语义**：大小写不敏感、子串、非正则（正则元字符按字面处理）；多关键词 AND 优先，AND=0 时 OR 兜底排序（标注 partial match）；排序定死——**`matches` 分支按（服务文件名, 行号）位置序；OR 兜底整串池在**被截断时**按命中词数分层，层内按关键词轮转、家族多样性与字段分取样，同分按（服务文件名, 行号）兜底，未截断时仍为命中词数降序、同分按位置（见下条「样品选择器」）**——保证确定性。
+- **样品选择器（B12/D-41，2026-12-02 已实施）**：两个入口共用。① **AND 超量**（`len(AND) > threshold`）：候选为 AND 全集，样品上限 `min(fallback_sample_size, threshold)`，头部 `Showing S of T — a sample, not the full set` + `Families:` 行（按 AND 全集计数，最多 8 个家族，降序、同数按名字升序），后接 S 条完整条目（含参数行），不加 `Keyword hits`；`kind` 仍为 `over_threshold`，`total_matches` 仍为 AND 总数。② **partial 截断**（AND=0 且整串 OR 命中数 > `fallback_sample_size`）：候选为整串 OR 命中池，样品上限 `fallback_sample_size`，头部尾部换为 `spread across keywords (best first)`，`Keyword hits` 行保留；未截断 partial 逐字节不变。选择算法：覆盖预取（每个有候选且未覆盖的关键词保底 1 条，最佳 = 层大 → 字段分高 → 位置；保底行放回所在层开头）→ 按 `|hit_set|` 分层降序 → 层内按关键词输入顺序轮流各取 1 条 → 优先「命中该词的已露面行尚未出现的家族」→ 字段分降序 → `(server, line_no)`；取满上限停。家族 = `(server, name 按下划线切前两段)`，无下划线用整个 name；字段分 = 每词取最高命中字段权重（name 4 / title 3 / description 2 / 仅 schema 或其它 1）后求和。`SearchResponse.tools` 装样品供日志 `targets` / `shown_by` 链接；`matches`、未截断 partial、signpost、empty_keywords、D-36 补充池、D-39 计数行均不变。
+- **拆词补充层（D-36）**：仅 AND=0 路径生效。关键词按 CJK/ASCII 连续段切分后再拆片段——CJK 段（U+4E00–U+9FFF）长度 ≥3 按 2-gram 滑窗（"概念板块"→概念/念板/板块）、长度 1–2 保留整段，ASCII 段按非字母数字边界（空格/`_`/`-`/`.`/`/`）与 camelCase 边界（小写/数字→大写）拆，片段长度 ≥2，全部关键词片段合并去重为集合；片段按大小写不敏感子串匹配索引行。整串命中池优先（未截断时排序不变；被截断时按样品选择器取样）；**补充池 = 片段命中 ∧ 不在整串 OR 命中全集（非样品）**，追加在后、行尾标 `[loose]`；两池合计 ≤ `fallback_sample_size`（整串命中数 ≥ 上限时补充层为 0 条）；补充池排序=命中片段数降序，同分按（服务文件名, 行号）。`total_matches` 与调用日志 `outcome.hits` 维持整串 OR 命中总数口径，补充条数只在响应文本另报。整串与片段皆空才进路标。`over_threshold` 只按 AND 整串命中数判定，不受片段影响；响应 `kind` 仍为 `partial`（D-32 词表不变）。
 - **partial 逐关键词命中数（D-39）**：partial 响应的 header 行以句号结尾，紧接一行报告每个归一化关键词的整串命中行数（`Keyword hits: 基金=35, 档案=0`，顺序同 header 关键词列表），其后空行接工具条目；口径与 OR 兜底的整串判定一致（大小写不敏感子串），不含拆词片段命中；仅补充层命中时该行照常出现、各词为 0。`matches`/`over_threshold`/`signpost`/`empty_keywords` 响应不含该行；`total_matches` 与调用日志 `outcome.hits` 为整串 OR 命中总数，不含逐关键词计数。
 - **0 工具上游**：握手成功但工具数为 0 → 不生成索引文件（若存在上一轮同名文件须删除），服务保留在清单中（显示 0 tools）。
-- **性能预算**：1000+ 工具索引搜索 <200ms；超量拒绝路径不做全量格式化、快速返回（B03 冒烟阈值断言）。
+- **性能预算**：1000+ 工具索引搜索 <200ms；超量样品路径只格式化样品（≤ min(`fallback_sample_size`, `threshold`) 条），不做全量格式化、快速返回（B03 冒烟阈值断言）。
 - **日志**：默认只走 stderr。stdout 是 stdio 协议通道，零污染是生死线。唯一例外是 `--call-log` 显式开启的文件日志（见下条，默认关，永不触碰 stdout）。刷新轮纪律（B02）：正常轮零输出；轮内某上游重握手失败记一行（服务名+原因）；单轮异常（含轮尾 `_status.json` 写盘失败）记一行且刷新循环不死。
 - **调用日志（可选观测，默认关）**：argv `--call-log [path]` 开启；缺省路径 = config 同目录 `call_log.jsonl`，相对路径按 config 文件同目录解析（与 `index_dir` 同纪律）。append 单文件 JSONL，UTF-8（`ensure_ascii=False`），一行一 JSON 对象，不轮转。三类 `kind`：`startup`（进程启动：`version`/`pid`/`config_path`/`settings`/服务健康快照——日志自描述；**只记 config 路径，config 内容（含 `env`/`headers`）永不入日志**，vision 密钥边界不变）、`session`（下游连接握手——initialize 或新代 `server/discover`——会话分段；`protocolVersion` 尽力取、取不到记 null；`handshake` 记 `initialize` | `server/discover`（恒写，2026-12-02 校准修订））、`call`（工具调用：`seq`/`ts`（ISO 8601 带本地偏移、毫秒）/`tool`/`args`（原始未归一化）/`duration_ms`/`is_error`/`error_kind`/`response_chars`/`response`；`search_mcp_tool` 另带结构化 `outcome`（分支 kind + 命中数）与 `targets`；`--feedback` 开启时 search 的 `response` 含末段指路句，如实记录）。`error_kind` 九值：`invalid_target` / `server_not_configured` / `tool_not_in_index` / `server_unreachable` / `connection_closed` / `transport_failure` / `upstream_error` / `internal`（search/status 等非 invoke 路径的代理内部异常）/ `null`（成功；上游带内错误以 `is_error` 为准）。截断：search/status 响应全文；invoke 响应 4000 字符；三工具 `args` 按 `json.dumps(..., ensure_ascii=False)` 序列化后 8000 字符；`response_chars`/`args_chars` 恒写截断前总长；`args` 不归一化（保留 `null` vs `{}` 等模型行为信号）；`upstream_error` 重抛路径 `response` 记富化后的 `str(exc)`（含 code 与 data 摘要，见 D-35）。写盘语义：开启时初始打开失败按 fail-fast 退出（与 config 错误同级，避免"以为在记实际没记"的假测试）；运行中写盘失败记一行 stderr（去重，不刷屏），绝不影响工具调用。开启时 stderr 一行 `call log enabled: <path>`。不记 tools/list 事件；被 SDK schema 拒绝的调用（未进入工具函数）不在日志内（首版接受）。注意：invoke 的 params/results 为上游业务数据原样落盘，仅限测试/诊断开启。**2026-12-01 修订（B10/D-40）**：`startup` 增 `feedback`；`session` 增 `client`（`{name, version}`，旧代取 `params.clientInfo`、新代取 `params._meta["io.modelcontextprotocol/clientInfo"]`，取不到记 null——2026-12-02 校准修订）；search 增 `loose_targets`；invoke 增 `shown_by`（`[{seq, loose}]`，本进程内、调用时刻之前）；`--feedback` 开启时 report 记录带 `feedback` 核对块（`round_start_seq` / `searches` / `invokes` / `status_calls` / `unverified_claims` / `unclaimed_invokes` / `round_status`=reported|orphan|invalid / `truncated`），报告记录 `args` 上限 20000（三工具仍 8000）；轮次 = 上一条 `round_status=reported` 的报告之后、空闲间隔（下一次调用开始 − 上一次调用结束）≤10 分钟；orphan（校验通过但窗口无 search/invoke）与 invalid 报告都不关窗（reported 报告后清空已消费事件，invalid/orphan 不清空），invalid 可重报；report 记录 `args` 为校验归一化后的报告（原始未归一化的唯一例外），invalid 记录的 `feedback={round_status:"invalid", issues:[...]}`、`args` 为原始收到的参数、`is_error=false`、`error_kind=null`；报告含用户消息原文，敏感级同 invoke params。**2026-12-01 修订（B11）**：调用日志开启时 `startup`/`session`/`call` 恒带 `instance`（`<pid>-<YYYYMMDDTHHMMSS>-<6 hex>`，`CallLog` 构造时生成；每次打开日志一个（即每次启动一个），同次打开内各行同值、跨进程不撞）；`--feedback` 开启时 `call` 增 `concurrent: bool`（本调用开始时另有调用在飞；只标记不修正，回放标 `suspect_interleave`），`--call-log` 单独使用时 call 除 `instance` 外形状不变、不含 `concurrent`；人工修正旁挂键改 `(instance, seq)`，旧记录回放编 `legacy:N`（只作注解键、不显示）；运维约束"一个对话一个代理进程"（`session` 不是对话边界，协议不提供对话身份）。
+- **离线指标与巡检（B12/D-42，2026-12-02 已实施）**：`tools/log_metrics.py` 读调用日志计算 `docs/design/metrics.md` 词表中的指标；不进 wheel/sdist、零 API、不改变产品运行路径。
 - **退出时序**（B02）：先 cancel 刷新循环并等待其结束，再逆序关闭全部上游连接——防刷新重握手与 teardown 竞态留下孤儿 stdio 进程。
 - **响应文本语言**：代理生成的所有提示/路标/用法文本用英文（LLM 通用语）；关键词按字面匹配索引原文，匹配逻辑语言无关——但索引内容为英文时，中文关键词不会命中英文描述（模型需自行把中文任务翻译成英文关键词）。服务级说明是用户/上游原文，可为非英文，原样引用、不翻译。
-- **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知会缩短批次、可能造成 `retrieval_miss` 的截断：超量拒绝（AND 命中 > `threshold` 时返回 0 条）与 OR 兜底/拆词补充只列前 `fallback_sample_size` 条（D-36 的两池合计受同一上限约束）。**已知未覆盖的召回盲区**：AND 命中 > 0（`matches` 分支）时，措辞与关键词无交集的前置工具（上游生态自带的入口/翻译器类工具，如名称→代码）会被 AND 排他性挡在批次外，拆词补充层不作用于该分支；该盲区是否成害取决于上游生态，代理不内置"入口工具"语义。处置与触发条件见 roadmap O-05（说明通道验证优先，代码层机制暂不立批）。
+- **召回口径（D-30）**：搜索只负责把候选送进批次，不要求精确命中或排名第一；召回判定 = 目标 `server__tool` 出现在一次 run 的任一次搜索返回中。已知会缩短批次、可能造成 `retrieval_miss` 的截断：超量（AND 命中 > `threshold` 时返回 ≤ min(`fallback_sample_size`, `threshold`) 条样品）与 OR 兜底/拆词补充只列前 `fallback_sample_size` 条（D-36 的两池合计受同一上限约束；B12 起超量样品计入召回，D-30/D-41）。**已知未覆盖的召回盲区**：AND 命中 > 0（`matches` 分支）时，措辞与关键词无交集的前置工具（上游生态自带的入口/翻译器类工具，如名称→代码）会被 AND 排他性挡在批次外，拆词补充层不作用于该分支；该盲区是否成害取决于上游生态，代理不内置"入口工具"语义。处置与触发条件见 roadmap O-05（说明通道验证优先，代码层机制暂不立批）。
 
 ## 技术选型
 

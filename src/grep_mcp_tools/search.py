@@ -90,20 +90,24 @@ def render_search_description(
     live_servers: list[LiveServer] | tuple[LiveServer, ...],
     unavailable_count: int,
     max_servers: int,
+    *,
+    pointer_text: str | None = None,
 ) -> str:
     """拼接 search_mcp_tool 的动态 description：触发文案 + 服务清单。
 
     清单为字典序多行 bullet（``- 名 (N tools): 说明``）；超上限降级为
     前 N + ``(of M)`` 总数标注；死者不计入清单、以 ``(k unavailable)``
     计数后缀 + 指针呈现（被动信道纪律）；空配置与全挂文案可区分。
+    ``pointer_text`` 非 None 时以独立段落插在触发文案之后、清单之前（D-40）。
     """
+    head = trigger_text if pointer_text is None else f"{trigger_text}\n\n{pointer_text}"
     if not live_servers:
         if unavailable_count:
             return (
-                f"{trigger_text}\n\nno upstream services currently connected "
+                f"{head}\n\nno upstream services currently connected "
                 f"({unavailable_count} unavailable). Run check_mcp_status for details."
             )
-        return f"{trigger_text}\n\nno upstream services configured"
+        return f"{head}\n\nno upstream services configured"
     visible, total = _visible_servers(live_servers, max_servers)
     entries = "\n".join(f"- {_render_service_entry(s)}" for s in visible)
     header = (
@@ -114,7 +118,7 @@ def render_search_description(
     line = f"{header}:\n{entries}"
     if unavailable_count:
         line += f"\n({unavailable_count} unavailable - run check_mcp_status)"
-    return f"{trigger_text}\n\n{line}"
+    return f"{head}\n\n{line}"
 
 
 def _render_service_entry(server: LiveServer) -> str:

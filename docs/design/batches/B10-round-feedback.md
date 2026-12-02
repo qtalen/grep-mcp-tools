@@ -1,6 +1,6 @@
 # B10 round-feedback —— 轮次反馈上报
 
-> 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据 2026-12-01 到货：3 条 `reported`）
+> 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据 2026-12-01 到货：3 条 `reported`）；2026-12-02 归档后校准批已并入（指路句独立成段、`client` 读 `_meta` + `session.handshake`、入口工具假阳性剔除、回放 `no_failure`）
 > 形态：地基批
 
 ## 验收画面
@@ -52,7 +52,7 @@ argv 新增 `--feedback`（store_true，默认关）。开启时：
 
 - 隐含开启调用日志：若未给 `--call-log`，按缺省路径（config 同目录 `call_log.jsonl`）；若给了，沿用该路径
 - stderr 多一行 `feedback enabled: report_mcp_usage`（在 `call log enabled` 之后）
-- `ProxyServer` 构造时注册第四个工具 `report_mcp_usage`，并在 `search_mcp_tool` / `invoke_this_tool` 的 description 末尾各加一句指路
+- `ProxyServer` 构造时注册第四个工具 `report_mcp_usage`，并在 `search_mcp_tool` / `invoke_this_tool` 的 description 以独立段落各加一句指路（2026-12-02 校准修订）
 - 开关在进程生命周期内静态，不触发 `list_changed`
 
 不复用 `--call-log` 的理由：今天开着 `--call-log` 的人升级后不能悄悄多出一个工具、行为变了却不知情。
@@ -70,10 +70,11 @@ report goes to a local diagnostic log; it is not shown to the user and does not
 change any result.
 ```
 
-指路句（开关开启时追加到 `search_mcp_tool` / `invoke_this_tool` description 末尾）：
+指路句（开关开启时以独立段落注入：`invoke_this_tool` 在工具说明之后、`search_mcp_tool` 在触发文案之后且服务清单之前；2026-12-02 校准修订）：
 
 ```
-When you are done using tools in this turn, call report_mcp_usage once.
+After you finish using tools for this user turn, call report_mcp_usage once
+to describe what the user needed and how the search and calls went.
 ```
 
 入参（签名里全部可选 + 宽松类型；必填与枚举在代理内部校验——SDK 严格类型拒绝的调用根本不进日志，标签丢了还看不见，B06 已知盲区）：
@@ -82,7 +83,7 @@ When you are done using tools in this turn, call report_mcp_usage once.
 |---|---|---|---|
 | `user_message` | `str` | **是** | The user's latest message in this turn, quoted verbatim. Max 2000 chars. |
 | `intent` | `str` | **是** | What the user asked for, in one or two sentences, in the user's language. Max 400 chars. |
-| `used_targets` | `list[str]` | **是**（可为空） | Targets you actually invoked with invoke_this_tool in this turn, copied exactly. Empty if you only searched. Max 30. |
+| `used_targets` | `list[str]` | **是**（可为空） | Upstream targets (server__tool) you invoked via invoke_this_tool this turn, copied exactly. Empty if you only searched. Max 30. Do not list the proxy's own tools (search_mcp_tool, invoke_this_tool, check_mcp_status, report_mcp_usage).（2026-12-02 校准修订） |
 | `outcome` | `str` | **是** | Enum: `done` = request fully answered using tool results; `partial` = partly answered; `failed` = tool use did not produce what was needed; `no_tool_needed` = the tools turned out unnecessary for this request. This is your own assessment. |
 | `usefulness` | `str` | **是** | Enum: `hit` = the first search already contained a tool you used; `re_searched` = you had to search again with different keywords before finding one; `miss` = no suitable tool found. |
 | `tool_verdicts` | `list[dict]` | 否 | One entry per invoked tool: `{"target": "<server__tool>", "verdict": "useful" \| "empty" \| "error" \| "wrong_tool"}` — did it return usable data, nothing useful, an error, or turn out to be the wrong tool for the job. Max 30. |
@@ -149,12 +150,13 @@ for ev in reversed(history):
     window.prepend(ev)                                        # 开始 = end_ts − duration_ms
 invokes  = [ev in window if ev.tool == invoke]
 claimed  = set(used_targets)
+entry_tool_shaped = {t in claimed if is_entry_tool_claim(t)}   # 代理自身工具名，可带服务名前缀
 feedback = {
   round_start_seq: window[0].seq if window else None,
   searches:        [ev.seq for search in window],
   invokes:         [{seq, target, claimed: target in claimed}],
   status_calls:    [ev.seq for status in window],
-  unverified_claims: sorted(claimed − {ev.target}),
+  unverified_claims: sorted((claimed − {ev.target}) − entry_tool_shaped),  # claimed 原样；只影响本字段（2026-12-02 校准修订）
   unclaimed_invokes: [ev.seq for ev in invokes if ev.target not in claimed],
   round_status:    "reported" if window 含 ≥1 search/invoke else "orphan",
   truncated:       [...],
@@ -177,7 +179,7 @@ history 裁剪到 window 起点（更早的不再需要）
 | 记录 | 新字段 | 说明 |
 |---|---|---|
 | `startup` | `feedback: bool` | 开关状态，日志自描述 |
-| `session` | `client: {name, version} \| null` | 握手 `params.clientInfo`（旧代 initialize）；新代 `server/discover` 取不到记 null |
+| `session` | `client: {name, version} \| null`；`handshake: "initialize" \| "server/discover"` | `client` 旧代取 `params.clientInfo`、新代取 `params._meta["io.modelcontextprotocol/clientInfo"]`，取不到记 null；`handshake` 恒写（2026-12-02 校准修订） |
 | `call`(search) | `loose_targets: [str]` | 批次里 `[loose]` 补充条目（`targets` 已含它们；并列新字段，旧解析不断） |
 | `call`(invoke) | `shown_by: [{seq, loose}]` | 调用时刻之前本进程内该 target 出现过的 search 记录 |
 | `call`(report) | `feedback: {...}` | 核对块；`args` = 校验归一化后的报告（原始未归一化的唯一例外） |
@@ -253,7 +255,7 @@ history 裁剪到 window 起点（更早的不再需要）
 | `issue_tags` 直方图 | reported 轮 |
 | 按工具 verdict 表 | 每个 target 的 `useful` / `empty` / `error` / `wrong_tool` 计数；并列该 target 在 invoke 记录里 `is_error=true` 的次数作交叉列 |
 | miss 关键词清单 | `usefulness=miss` 轮次里全部 search 的 `keywords`（去重计数）——直接喂服务说明措辞 |
-| D-30 映射列 | 自报推导：`usefulness=miss` → `retrieval_miss`；`hit`/`re_searched` 且 `outcome∈{failed,partial}` → `selection_error`；其余不映射。表头注明"自报推导、非判分器结论" |
+| D-30 映射列 | 自报推导：`usefulness=miss` → `retrieval_miss`；`hit`/`re_searched` 且 `outcome∈{failed,partial}` → `selection_error`；其余不映射（汇总标签 `no_failure`；2026-12-02 校准修订）。表头注明"自报推导、非判分器结论" |
 | loose 采用率 | `shown_by` 含 `loose=true` 且 claimed 的 invoke / 含 loose 的 invoke |
 | `friction` / `notes` 归档 | 按 `issue_tags` 分组列出原文（给 AI 分析方直接读） |
 | 话题索引 | `topic` → 轮次列表（含不承接却同标签的轮，用于识别交错） |
@@ -265,9 +267,9 @@ history 裁剪到 window 起点（更早的不再需要）
 | 文件 | 改动 |
 |---|---|
 | `src/grep_mcp_tools/feedback.py`（新） | 纯函数：`validate_report`、`compute_window`、`link_report`；常量 `FEEDBACK_GAP_SECONDS`、`REPORT_ARGS_LIMIT=20000`、各字段上限、枚举；`REPORT_DESCRIPTION`、各参数 description、`POINTER_TEXT`、`ACK_TEXT` |
-| `src/grep_mcp_tools/calllog.py` | `startup(feedback=…)`、`session(client=…)`、`call(..., loose_targets=, shown_by=, feedback=, args_limit=)`；字段策略：`startup.feedback` 恒写（bool）、`session.client` 恒写（取不到 null）；`loose_targets` / `shown_by` / `feedback` 块仅 `--feedback` 开启时写（开关关时 call 记录形状与 B06 一致）；`call()` 返回写入的 `seq` |
-| `src/grep_mcp_tools/search.py` | `SearchResponse` 加 `loose_tools: tuple[IndexedTool, ...] = ()`；partial 分支填入（内部签名，非契约） |
-| `src/grep_mcp_tools/server.py` | `_FeedbackTracker`（history / shown / last_valid_report_seq）；`ProxyServer(config, …, feedback=False)`：开启时注册 `report_mcp_usage`、两个 description 追加指路句；`_observe` 落盘后把事件喂给 tracker、invoke 记录带 `shown_by`、search 记录带 `loose_targets`、report 记录用 `args_limit=20000` 与 `response_limit=2000`；`_SessionCapture` 从 initialize `params.clientInfo` 取客户端身份；`run_proxy(config, call_log, feedback=False)` 的 startup 记录带 `feedback` |
+| `src/grep_mcp_tools/calllog.py` | `startup(feedback=…)`、`session(client=…, handshake=…)`、`call(..., loose_targets=, shown_by=, feedback=, args_limit=)`；字段策略：`startup.feedback` 恒写（bool）、`session.client` 恒写（取不到 null）、`session.handshake` 恒写（initialize \| server/discover）；`loose_targets` / `shown_by` / `feedback` 块仅 `--feedback` 开启时写（开关关时 call 记录形状与 B06 一致）；`call()` 返回写入的 `seq`（2026-12-02 校准修订） |
+| `src/grep_mcp_tools/search.py` | `SearchResponse` 加 `loose_tools: tuple[IndexedTool, ...] = ()`；partial 分支填入（内部签名，非契约）；`render_search_description(..., pointer_text=None)` 在触发文案后独立成段插入指路句（2026-12-02 校准修订） |
+| `src/grep_mcp_tools/server.py` | `_FeedbackTracker`（history / shown / last_valid_report_seq）；`ProxyServer(config, …, feedback=False)`：开启时注册 `report_mcp_usage`、指路句经 `render_search_description(pointer_text=)`（search）与以空行分隔后置于末尾（invoke）注入；`_observe` 落盘后把事件喂给 tracker、invoke 记录带 `shown_by`、search 记录带 `loose_targets`、report 记录用 `args_limit=20000` 与 `response_limit=2000`；`_SessionCapture` 从旧代 initialize `params.clientInfo` 或新代 discover `params._meta["io.modelcontextprotocol/clientInfo"]` 取客户端身份、`session` 记录带 `handshake`（2026-12-02 校准修订）；`run_proxy(config, call_log, feedback=False)` 的 startup 记录带 `feedback` |
 | `src/grep_mcp_tools/__main__.py` | `--feedback`；开启且无 `--call-log` 时按缺省路径打开日志；stderr 一行 |
 | `tools/feedback_replay.py`（新） | 见上 |
 | `.gitignore` | `call_log.annotations.jsonl` |
@@ -305,3 +307,4 @@ e2e（G 区新增 `tests/e2e/test_g_feedback.py`）：
 ## 记录
 
 - 2026-12-01 落盘（探索讨论，用户裁定）：登记 B10（地基批，依赖 B02/B06），当前批次指针推进至 B10。新增 D-40（默认三工具；`--feedback` 开启时追加第四个上报工具 `report_mcp_usage`，取代 D-01 的"无第四个工具"；理由 = 轮次边界/意图/搜索有用性/工具级结果只有模型知道；设计原则 = 日志消费者是 AI 分析方，字段以信息够用为准），D-32 修订（`startup.feedback`、`session.client`、search `loose_targets`、invoke `shown_by`、report `feedback` 块、报告 args 上限 20000）。契约：轮次 = 上一条 `round_status=reported` 的报告之后（空闲间隔 10 分钟兜底，orphan/invalid 不关窗）；报告含用户消息原文、工具级 verdict、摩擦描述；旁挂文件存人工修正；离线脚本住 `tools/` 不进包；观测者效应登记 O-09。三工具签名（默认面）、settings 键表、stdout 零污染不变。探索共识细节：Q14=(a) D-30 映射列；C1 只搜不调也上报；C2 旁挂键 = startup seq + 目标 seq；C3 列表≤30、`loose_targets` 并列字段；C4 无效报告不链接、进程重启重置；信息优先修订（A1 用户原话必填、A2 工具级 verdict/摩擦/模型名、A3 上限放宽、A4 话题标签）。
+- 2026-12-02 归档后校准（change `b10-feedback-calibration`，用户裁定，不占新 B 号）：真实 Cherry Studio 日志（pid 24208 段，3 条报告）暴露四处缺陷——① 指路句以单个空格拼在 description 末尾，粘进服务清单/工具说明；② `session.client` 对新协议客户端全 null（83 次握手 `protocol=2026-07-28`；新协议身份在 `params._meta["io.modelcontextprotocol/clientInfo"]`，B10 只读旧 initialize）；③ `used_targets` 列入口工具 `search_mcp_tool` 被算成 `unverified_claims` 假阳性；④ 回放残余桶 `unmapped` 把成功轮读成"归不了类"。改法：① 指路句独立成段（invoke 在工具说明后、search 在触发文案后清单前）；② `_client_info` 兼读 `_meta`，`session` 增 `handshake`；③ `unverified_claims` 计算时剔除代理自身工具名（含 `服务名__` 前缀；`claimed` 原样、不影响 `invokes[].claimed` 与 `unclaimed_invokes`），`args.used_targets` 原样落盘，`used_targets` 参数说明明确只列上游 target；④ `unmapped` → `no_failure`。契约句同步 D-40/D-32 修订段、architecture 日志契约、主 specs（`tool-description` / `call-log` / `round-feedback`）。回放验收线：真实日志仅允许两类有意差异（桶名、假阳性卡片行消失），其余逐字一致。已归档为 `openspec/changes/archive/2026-12-02-b10-feedback-calibration/`；实施与验证数字见 roadmap 记录区 2026-12-02 归档条目。

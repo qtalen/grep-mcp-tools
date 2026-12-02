@@ -17,10 +17,10 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from grep_mcp_tools.calllog import CallLog
 from grep_mcp_tools.config import Config, ServerEntry, Settings
-from grep_mcp_tools.feedback import ACK_TEXT, POINTER_TEXT, REPORT_TOOL_NAME
+from grep_mcp_tools.feedback import ACK_TEXT, ENTRY_TOOL_NAMES, POINTER_TEXT, REPORT_TOOL_NAME
 from grep_mcp_tools.health import HealthRegistry
 from grep_mcp_tools.index import write_tools_index
-from grep_mcp_tools.server import ProxyServer
+from grep_mcp_tools.server import SEARCH_TRIGGER_TEXT, ProxyServer
 
 LOOSE_TOOLS = [
     Tool(
@@ -137,12 +137,29 @@ async def test_feedback_on_registers_report_tool_with_pointer(tmp_path: Path) ->
         REPORT_TOOL_NAME,
     ]
     descriptions = {tool.name: tool.description or "" for tool in tools}
-    assert descriptions["search_mcp_tool"].endswith(POINTER_TEXT)
-    assert descriptions["invoke_this_tool"].endswith(POINTER_TEXT)
+    assert descriptions["search_mcp_tool"].startswith(
+        f"{SEARCH_TRIGGER_TEXT}\n\n{POINTER_TEXT}\n\n"
+    )
+    assert descriptions["invoke_this_tool"].endswith(f"\n\n{POINTER_TEXT}")
     assert POINTER_TEXT not in descriptions["check_mcp_status"]
 
     report = next(tool for tool in tools if tool.name == REPORT_TOOL_NAME)
     assert "required" not in (report.input_schema or {})
+    log.close()
+
+
+async def test_used_targets_description_excludes_entry_tools(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+
+    tools = await list_tools(proxy)
+    report = next(tool for tool in tools if tool.name == REPORT_TOOL_NAME)
+    description = report.input_schema["properties"]["used_targets"]["description"]
+    assert "Upstream targets" in description
+    assert "Do not list the proxy's own tools" in description
+    for name in ENTRY_TOOL_NAMES:
+        assert name in description
+    assert {tool.name for tool in tools} == set(ENTRY_TOOL_NAMES)
     log.close()
 
 
@@ -401,7 +418,9 @@ async def test_pointer_survives_refresh_reregistration(tmp_path: Path) -> None:
 
     tools = await list_tools(proxy)
     descriptions = {tool.name: tool.description or "" for tool in tools}
-    assert descriptions["search_mcp_tool"].endswith(POINTER_TEXT)
+    assert descriptions["search_mcp_tool"].startswith(
+        f"{SEARCH_TRIGGER_TEXT}\n\n{POINTER_TEXT}\n\n"
+    )
     log.close()
 
 

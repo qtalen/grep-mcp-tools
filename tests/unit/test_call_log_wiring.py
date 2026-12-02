@@ -30,9 +30,16 @@ class FakeCallLog:
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.sessions: list[str | None] = []
+        self.handshakes: list[str | None] = []
 
-    async def session(self, protocol: str | None, client: dict | None = None) -> None:
+    async def session(
+        self,
+        protocol: str | None,
+        client: dict | None = None,
+        handshake: str | None = None,
+    ) -> None:
         self.sessions.append(protocol)
+        self.handshakes.append(handshake)
 
     async def call(self, **kwargs) -> None:
         self.calls.append(kwargs)

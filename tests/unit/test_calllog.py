@@ -305,6 +305,19 @@ async def test_session_always_records_client(tmp_path: Path) -> None:
     assert records[1]["client"] is None  # 取不到也写键
 
 
+async def test_session_always_records_handshake(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    await log.session("2026-07-28", handshake="server/discover")
+    await log.session("2025-06-18", handshake="initialize")
+    await log.session("2025-06-18")
+    log.close()
+
+    records = read_jsonl(tmp_path / "call.jsonl")
+    assert records[0]["handshake"] == "server/discover"
+    assert records[1]["handshake"] == "initialize"
+    assert records[2]["handshake"] is None  # 恒写，直接调用缺省为 null
+
+
 async def test_call_returns_monotonic_seq(tmp_path: Path) -> None:
     log = CallLog.open(tmp_path / "call.jsonl")
     first = await log.call(tool="check_mcp_status", args={}, duration_ms=1, response="x")

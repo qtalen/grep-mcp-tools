@@ -8,9 +8,11 @@ unclaimed_invokes、status_calls、truncated）。
 from __future__ import annotations
 
 from grep_mcp_tools.feedback import (
+    ENTRY_TOOL_NAMES,
     FEEDBACK_GAP_SECONDS,
     CallEvent,
     compute_window,
+    is_entry_tool_claim,
     link_report,
 )
 
@@ -96,6 +98,64 @@ def test_link_report_unverified_claim() -> None:
 
     assert feedback["unverified_claims"] == ["itops__reboot"]
     assert feedback["unclaimed_invokes"] == []
+
+
+def test_entry_tool_claims_are_not_unverified() -> None:
+    """入口工具名（含服务名__ 前缀）不进 unverified_claims，其余未调 target 仍进。"""
+    window = [event(1, "search")]
+    used = ["search_mcp_tool", "market-x__search_mcp_tool", "hr__a"]
+
+    feedback = link_report(window, {"used_targets": used}, truncated=[])
+
+    assert feedback["unverified_claims"] == ["hr__a"]
+
+
+def test_entry_tool_filter_only_affects_unverified_claims() -> None:
+    window = [event(1, "invoke", target="hr__a")]
+
+    feedback = link_report(
+        window, {"used_targets": ["search_mcp_tool", "hr__a"]}, truncated=[]
+    )
+
+    assert feedback["unverified_claims"] == []
+    assert feedback["unclaimed_invokes"] == []
+    assert feedback["invokes"] == [{"seq": 1, "target": "hr__a", "claimed": True}]
+
+
+def test_upstream_tool_named_like_entry_tool_stays_claimed() -> None:
+    """上游真有同名工具且被调/被声称：claimed 原样，不得先剥 claimed。"""
+    window = [event(1, "invoke", target="hr__search_mcp_tool")]
+
+    feedback = link_report(
+        window, {"used_targets": ["hr__search_mcp_tool"]}, truncated=[]
+    )
+
+    assert feedback["unverified_claims"] == []
+    assert feedback["unclaimed_invokes"] == []
+    assert feedback["invokes"] == [
+        {"seq": 1, "target": "hr__search_mcp_tool", "claimed": True}
+    ]
+
+
+def test_link_report_keeps_report_used_targets_untouched() -> None:
+    report = {"used_targets": ["search_mcp_tool", "hr__a"]}
+    link_report([], report, truncated=[])
+    assert report["used_targets"] == ["search_mcp_tool", "hr__a"]
+
+
+def test_entry_tool_name_matching_is_exact_on_suffix() -> None:
+    assert ENTRY_TOOL_NAMES == frozenset(
+        {
+            "search_mcp_tool",
+            "invoke_this_tool",
+            "check_mcp_status",
+            "report_mcp_usage",
+        }
+    )
+    assert is_entry_tool_claim("search_mcp_tool")
+    assert is_entry_tool_claim("hr__report_mcp_usage")
+    assert not is_entry_tool_claim("hr__search")
+    assert not is_entry_tool_claim("search_mcp_tool_v2")
 
 
 def test_link_report_unclaimed_invoke() -> None:

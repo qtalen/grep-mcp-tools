@@ -117,9 +117,12 @@ class CallLog:
         )
 
     async def session(
-        self, protocol: str | None, client: dict | None = None
+        self,
+        protocol: str | None,
+        client: dict | None = None,
+        handshake: str | None = None,
     ) -> None:
-        """下游 initialize 握手一行（会话分段）；client 取不到也写键（B10）。"""
+        """下游握手一行（会话分段）；client/handshake 取不到也写键（B10）。"""
         async with self._lock:
             payload = {
                 "seq": self._next_seq(),
@@ -128,6 +131,7 @@ class CallLog:
                 "instance": self.instance,
                 "protocol": protocol,
                 "client": client,
+                "handshake": handshake,
             }
             self._emit(payload)
 

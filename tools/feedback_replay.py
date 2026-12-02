@@ -26,7 +26,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from grep_mcp_tools.feedback import FEEDBACK_GAP_SECONDS, REPORT_TOOL_NAME
+from grep_mcp_tools.feedback import (
+    FEEDBACK_GAP_SECONDS,
+    REPORT_TOOL_NAME,
+    is_entry_tool_claim,
+)
 
 DEFAULT_GAP_MINUTES = FEEDBACK_GAP_SECONDS / 60.0
 LEGACY_PREFIX = "legacy:"
@@ -209,7 +213,13 @@ def _process_cards(
         if record.get("tool") != REPORT_TOOL_NAME:
             pending.append(record)
             continue
-        feedback = record.get("feedback") or {}
+        feedback = dict(record.get("feedback") or {})
+        claims = feedback.get("unverified_claims")
+        if isinstance(claims, list):
+            # 改前日志的入口工具假阳性：读侧与写入侧同源过滤（D-40 校准）。
+            feedback["unverified_claims"] = [
+                target for target in claims if not is_entry_tool_claim(target)
+            ]
         status = feedback.get("round_status") or "invalid"
         args = _args_dict(record)
         # 未校验通过的报告不可信：不带裁决回挂（同轮重报成功会覆盖）。
@@ -327,7 +337,7 @@ def _d30_bucket(usefulness: Any, outcome: Any) -> str:
         return "retrieval_miss"
     if usefulness in {"hit", "re_searched"} and outcome in {"failed", "partial"}:
         return "selection_error"
-    return "unmapped"
+    return "no_failure"
 
 
 def _is_suspect(card: Card) -> bool:
@@ -343,7 +353,9 @@ def summarize(cards: Sequence[Card]) -> dict[str, Any]:
     invokes = 0
     verdicts: dict[str, dict[str, int]] = {}
     misses: Counter[str] = Counter()
-    d30: Counter[str] = Counter({"retrieval_miss": 0, "selection_error": 0, "unmapped": 0})
+    d30: Counter[str] = Counter(
+        {"retrieval_miss": 0, "selection_error": 0, "no_failure": 0}
+    )
     usefulness: Counter[str] = Counter()
     outcome: Counter[str] = Counter()
     corrected_usefulness: Counter[str] = Counter()

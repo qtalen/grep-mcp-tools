@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotation keys moved from `(startup_seq, seq)` to `(instance, seq)`; replay warns on
   stderr for the old key instead of silently applying it.
 
+### Changed
+
+- Feedback calibration after the first real-client logs: the pointer text is now a separate
+  paragraph (after the tool blurb for `invoke_this_tool`, before the service list for
+  `search_mcp_tool`); `session.client` also reads the modern
+  `_meta["io.modelcontextprotocol/clientInfo"]`; `session.handshake` records `initialize` or
+  `server/discover`; proxy-owned tool names in `used_targets` no longer count as
+  `unverified_claims` (replay filters old logs too); the `used_targets` parameter
+  description says not to list the proxy's own tools; the replay summary's residual bucket
+  is renamed `unmapped` → `no_failure`.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

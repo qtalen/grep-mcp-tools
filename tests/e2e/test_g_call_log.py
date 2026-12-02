@@ -79,6 +79,8 @@ def test_enabled_writes_parseable_records(tmp_path: Path) -> None:
 
     sessions = [record for record in records if record["kind"] == "session"]
     assert sessions and sessions[0]["protocol"] == PROTOCOL_VERSION
+    assert sessions[0]["handshake"] == "initialize"
+    assert sessions[0]["client"] == {"name": "e2e", "version": "0"}
 
     calls = [record for record in records if record["kind"] == "call"]
     assert [record["tool"] for record in calls] == [

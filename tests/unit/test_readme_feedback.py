@@ -45,3 +45,18 @@ def test_readme_documents_annotation_key_and_legacy() -> None:
 
 def test_readme_states_one_conversation_per_process() -> None:
     assert "one conversation per proxy process" in read_readme()
+
+
+# ---------- B10 校准：used_targets 说明 ----------
+
+
+def test_readme_used_targets_excludes_entry_tools() -> None:
+    text = read_readme()
+    assert "never list the proxy's own tools" in text
+    for name in (
+        "search_mcp_tool",
+        "invoke_this_tool",
+        "check_mcp_status",
+        "report_mcp_usage",
+    ):
+        assert name in text

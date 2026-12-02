@@ -22,7 +22,7 @@ from mcp.server import MCPServer
 from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.subscriptions import InMemorySubscriptionBus, ToolsListChanged
 from mcp.types import CallToolResult, TextContent
-from mcp_types import CONNECTION_CLOSED
+from mcp_types import CLIENT_INFO_META_KEY, CONNECTION_CLOSED
 from pydantic import Field
 
 from grep_mcp_tools import __version__
@@ -204,16 +204,25 @@ class _SessionCapture:
             "initialize",
             "server/discover",
         }:
-            await self.call_log.session(_session_protocol(ctx), _client_info(ctx))
+            await self.call_log.session(
+                _session_protocol(ctx), _client_info(ctx), handshake=ctx.method
+            )
         return await call_next(ctx)
 
 
 def _client_info(ctx) -> dict | None:
-    """握手 clientInfo：``{name, version}``；取不到返回 None（B10）。"""
+    """握手 clientInfo：``{name, version}``；取不到返回 None（B10）。
+
+    旧代 ``initialize`` 在 ``params.clientInfo``；新代 ``server/discover`` 在
+    ``params._meta["io.modelcontextprotocol/clientInfo"]``。两者都在时以旧代为准。
+    """
     params = getattr(ctx, "params", None)
     if not isinstance(params, Mapping):
         return None
     info = params.get("clientInfo")
+    if not isinstance(info, Mapping):
+        meta = params.get("_meta")
+        info = meta.get(CLIENT_INFO_META_KEY) if isinstance(meta, Mapping) else None
     if not isinstance(info, Mapping):
         return None
     name = info.get("name")
@@ -337,7 +346,7 @@ class ProxyServer:
 
         invoke_description = INVOKE_DESCRIPTION
         if self.feedback:
-            invoke_description = f"{invoke_description} {POINTER_TEXT}"
+            invoke_description = f"{invoke_description}\n\n{POINTER_TEXT}"
 
         @mcp.tool(description=invoke_description)
         async def invoke_this_tool(target: str, params: dict | None = None):
@@ -433,11 +442,9 @@ class ProxyServer:
     def _register_search_tool(self, description: str) -> None:
         """注册 search_mcp_tool（构造时与签名变化重注册共用一个入口）。
 
-        ``--feedback`` 的指路句挂在这里而不是 ``_register_tools``：刷新后
-        重注册也走本函数，指路句不会随 roster 变化丢失（D-40）。
+        ``--feedback`` 的指路句由 ``_render_search_description`` 以独立段落
+        插在触发文案与清单之间；刷新重注册走同一入口，位置不会丢失（D-40）。
         """
-        if self.feedback:
-            description = f"{description} {POINTER_TEXT}"
 
         @self.mcp.tool(description=description)
         async def search_mcp_tool(keywords: list[str]) -> str:
@@ -647,6 +654,7 @@ class ProxyServer:
             self._live_servers(),
             self.registry.unavailable_count(),
             self.config.settings.description_max_servers,
+            pointer_text=POINTER_TEXT if self.feedback else None,
         )
 
     def _current_roster_signature(self) -> tuple:

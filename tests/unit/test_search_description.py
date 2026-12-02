@@ -173,3 +173,52 @@ def test_signature_visible_set_only_beyond_limit() -> None:
         servers(("alpha", 1), ("beta", 3), ("gamma", 3)), 0, 2
     )
     assert roster_signature(base, 0, 2) != roster_signature(base, 1, 2)
+
+
+# ---------- 指路句：独立段落，位于触发文案后、清单前（B10 校准） ----------
+
+POINTER = "After you finish using tools for this user turn, call report_mcp_usage once."
+
+
+def test_pointer_text_between_trigger_and_live_roster() -> None:
+    text = render_search_description(
+        TRIGGER, servers(("hr", 8)), 0, 15, pointer_text=POINTER
+    )
+    assert text.startswith(f"{TRIGGER}\n\n{POINTER}\n\nConnected services:")
+
+
+def test_pointer_text_between_trigger_and_over_limit_roster() -> None:
+    text = render_search_description(
+        TRIGGER, servers(("alpha", 1), ("beta", 2), ("gamma", 3)), 0, 2,
+        pointer_text=POINTER,
+    )
+    assert text.startswith(f"{TRIGGER}\n\n{POINTER}\n\nConnected services (of 3):")
+    assert text.count(POINTER) == 1
+
+
+def test_pointer_text_between_trigger_and_all_down_text() -> None:
+    text = render_search_description(TRIGGER, [], 1, 15, pointer_text=POINTER)
+    assert text.startswith(
+        f"{TRIGGER}\n\n{POINTER}\n\nno upstream services currently connected"
+    )
+
+
+def test_pointer_text_between_trigger_and_empty_config_text() -> None:
+    text = render_search_description(TRIGGER, [], 0, 15, pointer_text=POINTER)
+    assert text == f"{TRIGGER}\n\n{POINTER}\n\nno upstream services configured"
+
+
+def test_pointer_text_none_keeps_previous_output() -> None:
+    """关闭反馈（pointer_text 缺省）时输出与改动前逐字一致。"""
+    for live, unavailable, maximum in (
+        (servers(("hr", 8)), 0, 15),
+        (servers(("alpha", 1), ("beta", 2), ("gamma", 3)), 0, 2),
+        ([], 1, 15),
+        ([], 0, 15),
+    ):
+        without = render_search_description(TRIGGER, live, unavailable, maximum)
+        explicit = render_search_description(
+            TRIGGER, live, unavailable, maximum, pointer_text=None
+        )
+        assert without == explicit
+        assert POINTER not in without

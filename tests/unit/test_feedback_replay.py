@@ -399,7 +399,7 @@ def test_summary_collects_distributions_and_verdicts() -> None:
         "wrong_tool": 0,
         "is_error": 0,
     }
-    assert summary["d30"] == {"retrieval_miss": 1, "selection_error": 0, "unmapped": 0}
+    assert summary["d30"] == {"retrieval_miss": 1, "selection_error": 0, "no_failure": 0}
     assert summary["topics"] == {"leave": [3]}
     assert summary["loose"] == {"total": 0, "claimed": 0}
     assert summary["unverified_rate"] == 0.0
@@ -411,8 +411,34 @@ def test_d30_rules_follow_batch_contract() -> None:
     assert replay._d30_bucket("miss", "done") == "retrieval_miss"
     assert replay._d30_bucket("hit", "partial") == "selection_error"
     assert replay._d30_bucket("re_searched", "failed") == "selection_error"
-    assert replay._d30_bucket("hit", "done") == "unmapped"
-    assert replay._d30_bucket("re_searched", "no_tool_needed") == "unmapped"
+    assert replay._d30_bucket("hit", "done") == "no_failure"
+    assert replay._d30_bucket("re_searched", "no_tool_needed") == "no_failure"
+
+
+def test_no_failure_bucket_covers_done_and_no_tool_needed() -> None:
+    replay = load_script()
+
+    for outcome in ("done", "no_tool_needed"):
+        records = [
+            startup(),
+            rec(1, "search_mcp_tool", at=0, args={"keywords": ["x"]}),
+            report(
+                2,
+                at=2,
+                start_seq=1,
+                args={
+                    "user_message": "q",
+                    "intent": "i",
+                    "used_targets": [],
+                    "outcome": outcome,
+                    "usefulness": "hit",
+                },
+            ),
+        ]
+        summary = replay.summarize(replay.build_cards(records))
+        assert summary["d30"]["no_failure"] == 1
+        assert "unmapped" not in summary["d30"]
+        assert "no_failure=1" in replay.render_summary(summary)
 
 
 def test_loose_adoption_and_unverified_rate() -> None:
@@ -451,6 +477,68 @@ def test_loose_adoption_and_unverified_rate() -> None:
 
     assert summary["loose"] == {"total": 1, "claimed": 1}
     assert summary["unverified_rate"] == 1.0
+
+
+def test_replay_drops_entry_tool_false_positive() -> None:
+    """改前日志里的入口工具假阳性：卡片不渲染，汇总不再计未验证；args 不动。"""
+    replay = load_script()
+    records = [
+        startup(),
+        rec(1, "search_mcp_tool", at=0, args={"keywords": ["x"]}),
+        report(
+            2,
+            at=2,
+            start_seq=1,
+            args={
+                "user_message": "q",
+                "intent": "i",
+                "used_targets": ["hr__search_mcp_tool"],
+                "outcome": "done",
+                "usefulness": "hit",
+            },
+            extra_feedback={
+                "unverified_claims": ["hr__search_mcp_tool"],
+                "unclaimed_invokes": [],
+            },
+        ),
+    ]
+
+    cards = replay.build_cards(records)
+    assert cards[0].feedback["unverified_claims"] == []
+    assert cards[0].report_args["used_targets"] == ["hr__search_mcp_tool"]
+    assert "unverified_claims" not in replay.render_rounds(cards)
+    assert replay.summarize(cards)["unverified_rate"] == 0.0
+
+
+def test_replay_keeps_real_unverified_claims() -> None:
+    replay = load_script()
+    records = [
+        startup(),
+        rec(1, "search_mcp_tool", at=0, args={"keywords": ["x"]}),
+        report(
+            2,
+            at=2,
+            start_seq=1,
+            args={
+                "user_message": "q",
+                "intent": "i",
+                "used_targets": ["hr__search_mcp_tool", "hr__ghost"],
+                "outcome": "done",
+                "usefulness": "hit",
+            },
+            extra_feedback={
+                "unverified_claims": ["hr__search_mcp_tool", "hr__ghost"],
+                "unclaimed_invokes": [],
+            },
+        ),
+    ]
+
+    cards = replay.build_cards(records)
+    assert cards[0].feedback["unverified_claims"] == ["hr__ghost"]
+    rounds = replay.render_rounds(cards)
+    assert "- unverified_claims: ['hr__ghost']" in rounds
+    assert "- unverified_claims: ['hr__search_mcp_tool'" not in rounds
+    assert replay.summarize(cards)["unverified_rate"] == 1.0
 
 
 def test_annotations_merged_and_counted_separately(tmp_path: Path) -> None:

@@ -59,9 +59,10 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
             "check_mcp_status",
             "report_mcp_usage",
         }
-        assert tools["search_mcp_tool"]["description"].endswith(
-            "call report_mcp_usage once to describe what the user needed and "
-            "how the search and calls went."
+        description = tools["search_mcp_tool"]["description"]
+        assert "\n\nAfter you finish using tools for this user turn, " in description
+        assert description.index("After you finish using tools") < description.index(
+            "Connected services:"
         )
         assert POINTER in tools["invoke_this_tool"]["description"]
 

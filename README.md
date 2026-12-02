@@ -355,7 +355,7 @@ Report fields (all optional at the protocol layer; the proxy validates them itse
 |---|---|
 | `user_message` | The user's latest message, verbatim (required, ≤2000 chars). |
 | `intent` | One short sentence on what the user wanted (required, ≤400). |
-| `used_targets` | Exact targets invoked this turn (required, may be empty). |
+| `used_targets` | Upstream targets (`server__tool`) invoked this turn, copied exactly; never list the proxy's own tools (`search_mcp_tool` / `invoke_this_tool` / `check_mcp_status` / `report_mcp_usage`); required, may be empty, ≤30. |
 | `outcome` | `done` / `partial` / `failed` / `no_tool_needed` (required). |
 | `usefulness` | `hit` / `re_searched` / `miss` (required). |
 | `tool_verdicts` | Per-tool `{target, verdict}`, verdict `useful` / `empty` / `error` / `wrong_tool`. |

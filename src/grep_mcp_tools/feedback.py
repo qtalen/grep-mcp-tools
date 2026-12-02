@@ -19,6 +19,7 @@ from typing import Any
 __all__ = [
     "ACK_TEXT",
     "CallEvent",
+    "ENTRY_TOOL_NAMES",
     "FEEDBACK_GAP_SECONDS",
     "ISSUE_TAGS",
     "OUTCOMES",
@@ -35,12 +36,34 @@ __all__ = [
     "USEFULNESS",
     "VERDICTS",
     "compute_window",
+    "is_entry_tool_claim",
     "link_report",
     "rejection_text",
     "validate_report",
 ]
 
 REPORT_TOOL_NAME = "report_mcp_usage"
+
+# 代理自身的入口工具：被模型误列进 used_targets 时不算「未验证声称」（D-40）。
+ENTRY_TOOL_NAMES = frozenset(
+    {
+        "search_mcp_tool",
+        "invoke_this_tool",
+        "check_mcp_status",
+        "report_mcp_usage",
+    }
+)
+
+
+def is_entry_tool_claim(target: Any) -> bool:
+    """精确匹配代理工具名，或匹配带 ``服务名__`` 前缀的同名 target。"""
+    if not isinstance(target, str):
+        return False
+    if target in ENTRY_TOOL_NAMES:
+        return True
+    _server, sep, name = target.rpartition("__")
+    return bool(sep) and name in ENTRY_TOOL_NAMES
+
 
 # 轮次切分：空闲间隔 10 分钟（end → start），D-40。
 FEEDBACK_GAP_SECONDS = 600
@@ -107,7 +130,12 @@ REPORT_DESCRIPTION = (
 REPORT_PARAM_DESCRIPTIONS: dict[str, str] = {
     "user_message": "The user's latest message, verbatim (max 2000 chars).",
     "intent": "One short sentence describing what the user wanted (max 400 chars).",
-    "used_targets": "Exact targets you invoked this turn (max 30).",
+    "used_targets": (
+        "Upstream targets (server__tool) you invoked via invoke_this_tool this "
+        "turn, copied exactly. Empty if you only searched. Max 30. Do not list "
+        "the proxy's own tools (search_mcp_tool, invoke_this_tool, "
+        "check_mcp_status, report_mcp_usage)."
+    ),
     "outcome": "Round outcome: done | partial | failed | no_tool_needed.",
     "usefulness": "Search usefulness: hit | re_searched | miss.",
     "tool_verdicts": (
@@ -364,7 +392,11 @@ def link_report(
         "searches": searches,
         "invokes": invokes,
         "status_calls": status_calls,
-        "unverified_claims": [target for target in claimed if target not in invoked],
+        "unverified_claims": [
+            target
+            for target in claimed
+            if target not in invoked and not is_entry_tool_claim(target)
+        ],
         "unclaimed_invokes": unclaimed,
         "round_status": "reported" if has_round_work else "orphan",
         "truncated": list(truncated),

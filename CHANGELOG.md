@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unverified_claims` (replay filters old logs too); the `used_targets` parameter
   description says not to list the proxy's own tools; the replay summary's residual bucket
   is renamed `unmapped` → `no_failure`.
+- Feedback reminder hardened after missing reports in real logs: `--feedback` now also
+  returns a static `instructions` block on both handshakes, the pointer text asks for the
+  report before the final reply (naming `search_mcp_tool` / `invoke_this_tool`), the report
+  tool's description leads with the same rule and demotes the skip clause to a trailing
+  parenthesis, and every `search_mcp_tool` response ends with the pointer as its own
+  paragraph (logged verbatim). `invoke_this_tool` responses are untouched, and the default
+  surface stays byte-identical.
 
 ## [0.1.0] - 2026-11-30
 

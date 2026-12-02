@@ -13,7 +13,7 @@ import json
 import sys
 import time
 from contextvars import ContextVar
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Annotated, Any, Mapping, Protocol
 
@@ -30,6 +30,7 @@ from grep_mcp_tools.calllog import CALL_RESPONSE_LIMIT, CallLog
 from grep_mcp_tools.config import Config
 from grep_mcp_tools.feedback import (
     ACK_TEXT,
+    FEEDBACK_INSTRUCTIONS,
     POINTER_TEXT,
     REPORT_ARGS_LIMIT,
     REPORT_DESCRIPTION,
@@ -332,6 +333,7 @@ class ProxyServer:
         self._session_capture = _SessionCapture(self.call_log)
         self.mcp = MCPServer(
             "grep-mcp-tools",
+            instructions=FEEDBACK_INSTRUCTIONS if self.feedback else None,
             middleware=[self._session_capture],
             subscriptions=self.bus,
         )
@@ -451,13 +453,24 @@ class ProxyServer:
             response = await self._observe(
                 "search_mcp_tool",
                 {"keywords": keywords},
-                lambda: self.search(keywords),
+                lambda: self._search_response(keywords),
                 _search_fields,
                 track=lambda seq, value, started_at, ended_at: self._track_search(
                     seq, value, started_at, ended_at
                 ),
             )
             return response.text
+
+    async def _search_response(self, keywords: list[str]) -> SearchResponse:
+        """执行搜索；``--feedback`` 时在返回前给文本追加指路尾句。
+
+        先追加再交给 ``_observe``，日志 ``response`` 因此与模型看到的逐字一致。
+        ``search.py`` 保持纯函数，不感知开关（D-40 ③）。
+        """
+        response = await self.search(keywords)
+        if not self.feedback:
+            return response
+        return replace(response, text=f"{response.text}\n\n{POINTER_TEXT}")
 
     def _track_search(
         self, seq: int, value: SearchResponse, started_at: float, ended_at: float

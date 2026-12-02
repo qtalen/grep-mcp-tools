@@ -17,9 +17,17 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from grep_mcp_tools.calllog import CallLog
 from grep_mcp_tools.config import Config, ServerEntry, Settings
-from grep_mcp_tools.feedback import ACK_TEXT, ENTRY_TOOL_NAMES, POINTER_TEXT, REPORT_TOOL_NAME
+from grep_mcp_tools.feedback import (
+    ACK_TEXT,
+    ENTRY_TOOL_NAMES,
+    FEEDBACK_INSTRUCTIONS,
+    POINTER_TEXT,
+    REPORT_DESCRIPTION,
+    REPORT_TOOL_NAME,
+)
 from grep_mcp_tools.health import HealthRegistry
 from grep_mcp_tools.index import write_tools_index
+from grep_mcp_tools.search import SearchResponse
 from grep_mcp_tools.server import SEARCH_TRIGGER_TEXT, ProxyServer
 
 LOOSE_TOOLS = [
@@ -61,7 +69,13 @@ class FakeUpstream:
         return CallToolResult(content=[TextContent(type="text", text="upstream ok")])
 
 
-def build_proxy(tmp_path: Path, *, log, feedback: bool) -> ProxyServer:
+def build_proxy(
+    tmp_path: Path,
+    *,
+    log,
+    feedback: bool,
+    upstream_instructions: str | None = None,
+) -> ProxyServer:
     registry = HealthRegistry()
     registry.record_live("hr", tool_count=len(LOOSE_TOOLS))
     write_tools_index("hr", LOOSE_TOOLS, tmp_path / "idx")
@@ -70,10 +84,12 @@ def build_proxy(tmp_path: Path, *, log, feedback: bool) -> ProxyServer:
         settings=Settings(),
         config_path=tmp_path / "config.json",
     )
+    upstream = FakeUpstream()
+    upstream.instructions = upstream_instructions
     return ProxyServer(
         config,
         registry,
-        {"hr": FakeUpstream()},
+        {"hr": upstream},
         index_root=tmp_path / "idx",
         call_log=log,
         feedback=feedback,
@@ -104,6 +120,7 @@ async def test_feedback_off_keeps_three_tools_and_old_record_shape(
     descriptions = {tool.name: tool.description or "" for tool in tools}
     assert POINTER_TEXT not in descriptions["search_mcp_tool"]
     assert POINTER_TEXT not in descriptions["invoke_this_tool"]
+    assert proxy.mcp.instructions is None
 
     async with Client(proxy.mcp) as client:
         await client.call_tool("search_mcp_tool", {"keywords": ["get_employee"]})
@@ -145,6 +162,95 @@ async def test_feedback_on_registers_report_tool_with_pointer(tmp_path: Path) ->
 
     report = next(tool for tool in tools if tool.name == REPORT_TOOL_NAME)
     assert "required" not in (report.input_schema or {})
+    assert report.description == REPORT_DESCRIPTION
+    assert report.description.startswith(
+        "Before you write your final reply in any turn where you called "
+        "search_mcp_tool or invoke_this_tool, call report_mcp_usage once."
+    )
+    assert "Skip it" not in report.description
+    assert report.description.rstrip().endswith("(skip it in turns where you used neither tool).")
+    assert proxy.mcp.instructions == FEEDBACK_INSTRUCTIONS
+    log.close()
+
+
+def test_pointer_text_names_timing_and_trigger_tools() -> None:
+    assert POINTER_TEXT.startswith("Before you write your final reply")
+    assert "search_mcp_tool" in POINTER_TEXT
+    assert "invoke_this_tool" in POINTER_TEXT
+
+
+async def test_feedback_instructions_content_and_discover_line(tmp_path: Path) -> None:
+    """正文覆盖两种例外情形；两代握手都携带同一段且不夹带上游内容。"""
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(
+        tmp_path, log=log, feedback=True, upstream_instructions="UPSTREAM LEAK"
+    )
+
+    assert POINTER_TEXT in FEEDBACK_INSTRUCTIONS
+    assert "other tools" in FEEDBACK_INSTRUCTIONS
+    assert "not to help" in FEEDBACK_INSTRUCTIONS
+    assert "UPSTREAM LEAK" not in FEEDBACK_INSTRUCTIONS
+
+    async with Client(proxy.mcp) as client:
+        assert client.protocol_version >= "2026-07-28"
+        assert client.instructions == FEEDBACK_INSTRUCTIONS
+    async with Client(proxy.mcp, mode="legacy") as client:
+        assert client.protocol_version < "2026-07-28"
+        assert client.instructions == FEEDBACK_INSTRUCTIONS
+    log.close()
+
+
+@pytest.mark.parametrize(
+    "branch", ["matches", "partial", "over_threshold", "signpost", "empty_keywords"]
+)
+async def test_search_every_branch_appends_pointer_and_log_matches(
+    tmp_path: Path, branch: str
+) -> None:
+    """全分支尾句独立成段；落盘 response 与下发文本逐字相等。"""
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+
+    async def fake_search(keywords: list[str]) -> SearchResponse:
+        return SearchResponse(kind=branch, text=f"{branch} body")
+
+    proxy.search = fake_search  # type: ignore[method-assign]
+    async with Client(proxy.mcp) as client:
+        result = await client.call_tool("search_mcp_tool", {"keywords": ["x"]})
+    text = result.content[0].text
+    assert text == f"{branch} body\n\n{POINTER_TEXT}"
+    log.close()
+
+    calls = [record for record in read_records(tmp_path / "call.jsonl") if record["kind"] == "call"]
+    search = next(record for record in calls if record["tool"] == "search_mcp_tool")
+    assert search["response"] == text
+    assert search["outcome"] == {"branch": branch, "hits": 0}
+
+
+async def test_feedback_off_search_has_no_pointer(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=False)
+
+    async def fake_search(keywords: list[str]) -> SearchResponse:
+        return SearchResponse(kind="matches", text="matches body")
+
+    proxy.search = fake_search  # type: ignore[method-assign]
+    async with Client(proxy.mcp) as client:
+        result = await client.call_tool("search_mcp_tool", {"keywords": ["x"]})
+    assert result.content[0].text == "matches body"
+    log.close()
+
+
+async def test_feedback_on_does_not_touch_invoke_or_status(tmp_path: Path) -> None:
+    log = CallLog.open(tmp_path / "call.jsonl")
+    proxy = build_proxy(tmp_path, log=log, feedback=True)
+
+    async with Client(proxy.mcp) as client:
+        invoked = await client.call_tool(
+            "invoke_this_tool", {"target": "hr__get_employee", "params": {}}
+        )
+        status = await client.call_tool("check_mcp_status", {})
+    assert invoked.content[0].text == "upstream ok"
+    assert POINTER_TEXT not in status.content[0].text
     log.close()
 
 

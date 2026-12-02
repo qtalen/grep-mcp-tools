@@ -27,7 +27,10 @@ if TYPE_CHECKING:
 
 HR_ENTRY = {"command": sys.executable, "args": [str(DEMO_DIR / "hr.py")]}
 QUIET = {"refresh_interval": 600, "handshake_timeout": 10}
-POINTER = "call report_mcp_usage once"
+POINTER = (
+    "Before you write your final reply in any turn where you called "
+    "search_mcp_tool or invoke_this_tool, call report_mcp_usage once."
+)
 
 
 def read_call_log(path: Path) -> list[dict]:
@@ -44,6 +47,7 @@ def count_records(path: Path) -> int:
 def test_default_off_has_no_report_tool(std: "StdStack") -> None:
     names = {tool["name"] for tool in std.session.list_tools()}
     assert "report_mcp_usage" not in names
+    assert not std.session.handshake_result.get("instructions")
 
 
 def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
@@ -60,17 +64,23 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
             "report_mcp_usage",
         }
         description = tools["search_mcp_tool"]["description"]
-        assert "\n\nAfter you finish using tools for this user turn, " in description
-        assert description.index("After you finish using tools") < description.index(
-            "Connected services:"
-        )
-        assert POINTER in tools["invoke_this_tool"]["description"]
+        assert f"\n\n{POINTER}\n\n" in description
+        assert description.index(POINTER) < description.index("Connected services:")
+        assert tools["invoke_this_tool"]["description"].endswith(f"\n\n{POINTER}")
+        assert POINTER not in tools["check_mcp_status"]["description"]
+        instructions = session.handshake_result.get("instructions")
+        assert isinstance(instructions, str)
+        assert POINTER in instructions
+        assert "other tools" in instructions
+        assert "not to help" in instructions
 
-        session.call_tool("search_mcp_tool", {"keywords": ["leave"]})
-        session.call_tool(
+        search_text = session.call_tool_text("search_mcp_tool", {"keywords": ["leave"]})
+        assert search_text.endswith(f"\n\n{POINTER}")
+        invoke_text = session.call_tool_text(
             "invoke_this_tool",
             {"target": "hr__get_leave_balance", "params": {"employee_id": "E1001"}},
         )
+        assert POINTER not in invoke_text
         rejected = session.call_tool_text(
             "report_mcp_usage", {"user_message": "How many leave days do I have?"}
         )
@@ -122,6 +132,7 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
     assert all(record["concurrent"] is False for record in calls)
 
     assert isinstance(search["loose_targets"], list)  # 键存在（本批无 loose 条目）
+    assert search["response"] == search_text
     assert invoke["shown_by"] == [{"seq": search["seq"], "loose": False}]
 
     assert invalid["feedback"]["round_status"] == "invalid"

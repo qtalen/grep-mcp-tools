@@ -344,6 +344,16 @@ needed, which targets it used, how useful the search was, and what got in the wa
 proxy then links each report to the calls that actually happened and writes a `feedback`
 block on the report record.
 
+While enabled, the proxy keeps the reminder in three places: a static `instructions`
+block returned by both handshakes (`initialize` / `server/discover`), a pointer paragraph
+in the `search_mcp_tool` and `invoke_this_tool` descriptions, and the same pointer
+appended as a separate paragraph to every `search_mcp_tool` response (the call log records
+that response verbatim). The pointer asks the model to report before writing its final
+reply to the user. `invoke_this_tool` responses are never modified, and with `--feedback`
+off all of these surfaces are unchanged. Whether the host surfaces the `instructions`
+block is host-dependent (MCP makes it optional); the description and response pointers
+work regardless.
+
 ```bash
 grep-mcp-tools --config config.json --feedback
 grep-mcp-tools --config config.json --feedback --call-log logs/calls.jsonl

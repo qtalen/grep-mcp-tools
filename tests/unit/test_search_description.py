@@ -177,7 +177,7 @@ def test_signature_visible_set_only_beyond_limit() -> None:
 
 # ---------- 指路句：独立段落，位于触发文案后、清单前（B10 校准） ----------
 
-POINTER = "After you finish using tools for this user turn, call report_mcp_usage once."
+POINTER = "Before you write your final reply in any turn where you called search_mcp_tool or invoke_this_tool, call report_mcp_usage once."
 
 
 def test_pointer_text_between_trigger_and_live_roster() -> None:

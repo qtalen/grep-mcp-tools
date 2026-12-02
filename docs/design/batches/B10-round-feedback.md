@@ -1,6 +1,6 @@
 # B10 round-feedback —— 轮次反馈上报
 
-> 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据 2026-12-01 到货：3 条 `reported`）；2026-12-02 归档后校准批已并入（指路句独立成段、`client` 读 `_meta` + `session.handshake`、入口工具假阳性剔除、回放 `no_failure`）
+> 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据 2026-12-01 到货：3 条 `reported`）；2026-12-02 两次归档后校准批已并入（① 指路句独立成段、`client` 读 `_meta` + `session.handshake`、入口工具假阳性剔除、回放 `no_failure`；② 命中率校准：握手 `instructions`、指路句改「写最终回复之前」、search 全分支尾句）
 > 形态：地基批
 
 ## 验收画面
@@ -52,7 +52,7 @@ argv 新增 `--feedback`（store_true，默认关）。开启时：
 
 - 隐含开启调用日志：若未给 `--call-log`，按缺省路径（config 同目录 `call_log.jsonl`）；若给了，沿用该路径
 - stderr 多一行 `feedback enabled: report_mcp_usage`（在 `call log enabled` 之后）
-- `ProxyServer` 构造时注册第四个工具 `report_mcp_usage`，并在 `search_mcp_tool` / `invoke_this_tool` 的 description 以独立段落各加一句指路（2026-12-02 校准修订）
+- `ProxyServer` 构造时注册第四个工具 `report_mcp_usage`，并在 `search_mcp_tool` / `invoke_this_tool` 的 description 以独立段落各加一句指路（2026-12-02 校准修订）；命中率校准批（2026-12-02）追加握手 `instructions` 与 `search_mcp_tool` 响应尾句
 - 开关在进程生命周期内静态，不触发 `list_changed`
 
 不复用 `--call-log` 的理由：今天开着 `--call-log` 的人升级后不能悄悄多出一个工具、行为变了却不知情。
@@ -70,12 +70,25 @@ report goes to a local diagnostic log; it is not shown to the user and does not
 change any result.
 ```
 
-指路句（开关开启时以独立段落注入：`invoke_this_tool` 在工具说明之后、`search_mcp_tool` 在触发文案之后且服务清单之前；2026-12-02 校准修订）：
+（该草案已被命中率校准批 ② 取代：首句改「写最终回复之前」规则句、跳过条款降为句尾括注；现行口径见 D-40 修订段）
+
+指路句（开关开启时以独立段落注入：`invoke_this_tool` 在工具说明之后、`search_mcp_tool` 在触发文案之后且服务清单之前；2026-12-02 校准修订；命中率校准批同日改口径如下）：
 
 ```
-After you finish using tools for this user turn, call report_mcp_usage once
-to describe what the user needed and how the search and calls went.
+Before you write your final reply in any turn where you called search_mcp_tool or invoke_this_tool, call report_mcp_usage once.
 ```
+
+（原文为 `After you finish using tools for this user turn, call report_mcp_usage once to describe what the user needed and how the search and calls went.` 见本文件「记录」与 D-40 修订段）
+
+### 握手 `instructions` 与 search 响应尾句（命中率校准批，2026-12-02）
+
+`--feedback` 开启时 `MCPServer(instructions=...)` 下发以下静态文案（`initialize` / `server/discover` 握手返回；默认关不下发；其他客户端可能忽略，靠 description 与 search 尾句兜底；正文以指路句原文嵌入，前后各接一句上下文/补充）：
+
+```
+This proxy runs with usage feedback enabled. Before you write your final reply in any turn where you called search_mcp_tool or invoke_this_tool, call report_mcp_usage once. This still applies when you used other tools in between (for example python, file parsing or web search) or when the tools turned out not to help. The report takes the user's latest message, a short intent, and how the turn went.
+```
+
+`search_mcp_tool` 的每条响应（全部分支）末尾以独立段落附同一指路句；调用日志 `response` 如实记录含尾句的文本。`invoke_this_tool` 响应不变（黄金律 1）。
 
 入参（签名里全部可选 + 宽松类型；必填与枚举在代理内部校验——SDK 严格类型拒绝的调用根本不进日志，标签丢了还看不见，B06 已知盲区）：
 
@@ -308,3 +321,4 @@ e2e（G 区新增 `tests/e2e/test_g_feedback.py`）：
 
 - 2026-12-01 落盘（探索讨论，用户裁定）：登记 B10（地基批，依赖 B02/B06），当前批次指针推进至 B10。新增 D-40（默认三工具；`--feedback` 开启时追加第四个上报工具 `report_mcp_usage`，取代 D-01 的"无第四个工具"；理由 = 轮次边界/意图/搜索有用性/工具级结果只有模型知道；设计原则 = 日志消费者是 AI 分析方，字段以信息够用为准），D-32 修订（`startup.feedback`、`session.client`、search `loose_targets`、invoke `shown_by`、report `feedback` 块、报告 args 上限 20000）。契约：轮次 = 上一条 `round_status=reported` 的报告之后（空闲间隔 10 分钟兜底，orphan/invalid 不关窗）；报告含用户消息原文、工具级 verdict、摩擦描述；旁挂文件存人工修正；离线脚本住 `tools/` 不进包；观测者效应登记 O-09。三工具签名（默认面）、settings 键表、stdout 零污染不变。探索共识细节：Q14=(a) D-30 映射列；C1 只搜不调也上报；C2 旁挂键 = startup seq + 目标 seq；C3 列表≤30、`loose_targets` 并列字段；C4 无效报告不链接、进程重启重置；信息优先修订（A1 用户原话必填、A2 工具级 verdict/摩擦/模型名、A3 上限放宽、A4 话题标签）。
 - 2026-12-02 归档后校准（change `b10-feedback-calibration`，用户裁定，不占新 B 号）：真实 Cherry Studio 日志（pid 24208 段，3 条报告）暴露四处缺陷——① 指路句以单个空格拼在 description 末尾，粘进服务清单/工具说明；② `session.client` 对新协议客户端全 null（83 次握手 `protocol=2026-07-28`；新协议身份在 `params._meta["io.modelcontextprotocol/clientInfo"]`，B10 只读旧 initialize）；③ `used_targets` 列入口工具 `search_mcp_tool` 被算成 `unverified_claims` 假阳性；④ 回放残余桶 `unmapped` 把成功轮读成"归不了类"。改法：① 指路句独立成段（invoke 在工具说明后、search 在触发文案后清单前）；② `_client_info` 兼读 `_meta`，`session` 增 `handshake`；③ `unverified_claims` 计算时剔除代理自身工具名（含 `服务名__` 前缀；`claimed` 原样、不影响 `invokes[].claimed` 与 `unclaimed_invokes`），`args.used_targets` 原样落盘，`used_targets` 参数说明明确只列上游 target；④ `unmapped` → `no_failure`。契约句同步 D-40/D-32 修订段、architecture 日志契约、主 specs（`tool-description` / `call-log` / `round-feedback`）。回放验收线：真实日志仅允许两类有意差异（桶名、假阳性卡片行消失），其余逐字一致。已归档为 `openspec/changes/archive/2026-12-02-b10-feedback-calibration/`；实施与验证数字见 roadmap 记录区 2026-12-02 归档条目。
+- 2026-12-02 命中率校准批（change `b10-feedback-reminder`，用户裁定，不占新 B 号）：真实日志 4 轮中 2 轮漏报、均靠用户指出补报，推断根因（指路句只在工具描述里，模型离开工具调用链后提醒失效；只搜不调那轮还误以为「调了上游才要报」）与三层改法见 roadmap 记录与 D-40 修订段。本文件对应改动：① 指路句文案改写（见上）；② `report_mcp_usage` 描述首句改规则句、「跳过」条款降为句尾括注；③ `--feedback` 时握手下发 `instructions`（`initialize` / `server/discover`，默认面不下发，正文见上节）；④ `search_mcp_tool` 全分支响应末尾以独立段落附同一指路句、日志 `response` 如实记录，`invoke_this_tool` 响应不动。已归档为 `openspec/changes/archive/2026-12-02-b10-feedback-reminder/`；验证与审核数字见 roadmap 记录区 2026-12-02 归档条目（unit 449、e2e 87 例 142.16s）。

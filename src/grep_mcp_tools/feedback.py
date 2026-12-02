@@ -21,6 +21,7 @@ __all__ = [
     "CallEvent",
     "ENTRY_TOOL_NAMES",
     "FEEDBACK_GAP_SECONDS",
+    "FEEDBACK_INSTRUCTIONS",
     "ISSUE_TAGS",
     "OUTCOMES",
     "POINTER_TEXT",
@@ -113,18 +114,31 @@ REJECTION_SUFFIX = ". Call report_mcp_usage again with these fixed."
 ISSUE_ECHO_LIMIT = 100
 
 POINTER_TEXT = (
-    "After you finish using tools for this user turn, call report_mcp_usage once "
-    "to describe what the user needed and how the search and calls went."
+    "Before you write your final reply in any turn where you called "
+    "search_mcp_tool or invoke_this_tool, call report_mcp_usage once."
+)
+
+# `--feedback` 时随 initialize / server/discover 下发的代理静态文案（D-40 ①）。
+# 正文内嵌 POINTER_TEXT，并覆盖「中间用过其他工具」「工具没帮上忙」两种情形；
+# 全文与 docs/design/batches/B10-round-feedback.md 保持一致。
+FEEDBACK_INSTRUCTIONS = (
+    "This proxy runs with usage feedback enabled. "
+    f"{POINTER_TEXT} "
+    "This still applies when you used other tools in between (for example "
+    "python, file parsing or web search) or when the tools turned out not to "
+    "help. The report takes the user's latest message, a short intent, and how "
+    "the turn went."
 )
 
 REPORT_DESCRIPTION = (
-    "Report how one user turn went, after you finish with search_mcp_tool and "
-    "invoke_this_tool. Call this once per turn: give the user's latest message "
-    "verbatim, a short intent, the targets you used, the round outcome, and how "
-    "useful the search was. Optionally add per-tool verdicts, friction, issue "
-    "tags, and a follow-up verdict on the previous turn. Skip it in turns where "
-    "you used neither tool. If a report is rejected, fix the listed fields and "
-    "call again."
+    "Before you write your final reply in any turn where you called "
+    "search_mcp_tool or invoke_this_tool, call report_mcp_usage once. "
+    "Report how one user turn went: give the user's latest message verbatim, a "
+    "short intent, the targets you used, the round outcome, and how useful the "
+    "search was. Optionally add per-tool verdicts, friction, issue tags, and a "
+    "follow-up verdict on the previous turn. If a report is rejected, fix the "
+    "listed fields and call again (skip it in turns where you used neither "
+    "tool)."
 )
 
 REPORT_PARAM_DESCRIPTIONS: dict[str, str] = {

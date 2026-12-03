@@ -34,8 +34,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixed metric vocabulary from `call_log.jsonl`, supports time windows and
   `--baseline-before` comparison, and appends one fixed-schema JSON line (default
   `call_log.metrics.jsonl` next to the log). It reuses the replay round split.
+- Feedback selection-sufficiency instrumentation: `tool_verdicts` gains `partial`, valid
+  reports record `feedback.unrated_targets` (missing verdicts are recorded, not rejected),
+  and the metric vocabulary adds `single_tool_round_share`, `invoke_next_dist`,
+  `first_tool_useful_rate`, `tool_verdict_dist` and `unrated_target_rate`. Replay cards now
+  show per-tool verdicts, the first tool's hit/miss, switch reasons, same-tool runs and
+  self-report/log disagreements; invoke timeline lines end with
+  `result=data|empty|error|unknown`.
 
 ### Changed
+
+- `tool_verdicts` is rated per distinct invoked tool across all its calls (paging and
+  multi-code batches count once), and `useful` means the tool delivered everything asked of
+  it — in a task that needs several tools, each tool that supplied its own part is `useful`.
+  The report description now leads with `Rate every tool you invoked.`
 
 - AND searches above `threshold` no longer return an empty rejection: the proxy returns a
   cross-family sample (at most `min(fallback_sample_size, threshold)`) with a

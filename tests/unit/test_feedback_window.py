@@ -183,3 +183,94 @@ def test_status_only_window_is_orphan_but_keeps_start_seq() -> None:
     assert feedback["round_status"] == "orphan"
     assert feedback["round_start_seq"] == 7
     assert feedback["status_calls"] == [7]
+
+
+# ---------- B13：unrated_targets ----------
+
+
+def test_unrated_targets_all_rated_is_empty() -> None:
+    window = [event(1, "invoke", target="hr__a"), event(2, "invoke", target="hr__b")]
+    report = {
+        "used_targets": ["hr__a", "hr__b"],
+        "tool_verdicts": [
+            {"target": "hr__a", "verdict": "useful"},
+            {"target": "hr__b", "verdict": "empty"},
+        ],
+    }
+
+    feedback = link_report(window, report, truncated=[])
+
+    assert feedback["unrated_targets"] == []
+
+
+def test_unrated_targets_follow_first_invoke_order_and_dedup() -> None:
+    window = [
+        event(1, "invoke", target="hr__b"),
+        event(2, "invoke", target="hr__a"),
+        event(3, "invoke", target="hr__b"),
+    ]
+    report = {
+        "used_targets": ["hr__b", "hr__a"],
+        "tool_verdicts": [{"target": "hr__a", "verdict": "useful"}],
+    }
+
+    feedback = link_report(window, report, truncated=[])
+
+    assert feedback["unrated_targets"] == ["hr__b"]
+
+
+def test_unrated_targets_preserve_order_with_multiple_missing() -> None:
+    window = [
+        event(1, "invoke", target="hr__c"),
+        event(2, "invoke", target="hr__a"),
+        event(3, "invoke", target="hr__b"),
+    ]
+    report = {
+        "used_targets": ["hr__c", "hr__a", "hr__b"],
+        "tool_verdicts": [{"target": "hr__b", "verdict": "useful"}],
+    }
+
+    feedback = link_report(window, report, truncated=[])
+
+    assert feedback["unrated_targets"] == ["hr__c", "hr__a"]
+
+
+def test_unrated_targets_ignore_rated_target_not_invoked() -> None:
+    window = [event(1, "invoke", target="hr__a")]
+    report = {
+        "used_targets": ["hr__a"],
+        "tool_verdicts": [
+            {"target": "hr__a", "verdict": "useful"},
+            {"target": "hr__ghost", "verdict": "useful"},
+        ],
+    }
+
+    feedback = link_report(window, report, truncated=[])
+
+    assert feedback["unrated_targets"] == []
+
+
+def test_unrated_targets_same_tool_twice_rated_once() -> None:
+    window = [event(1, "invoke", target="hr__a"), event(2, "invoke", target="hr__a")]
+    report = {
+        "used_targets": ["hr__a"],
+        "tool_verdicts": [{"target": "hr__a", "verdict": "useful"}],
+    }
+
+    feedback = link_report(window, report, truncated=[])
+
+    assert feedback["unrated_targets"] == []
+
+
+def test_unrated_targets_empty_window_is_empty_list() -> None:
+    feedback = link_report([], REPORT, truncated=[])
+
+    assert feedback["unrated_targets"] == []
+
+
+def test_unrated_targets_written_even_when_report_has_none() -> None:
+    window = [event(1, "invoke", target="hr__a")]
+
+    feedback = link_report(window, {"used_targets": ["hr__a"]}, truncated=[])
+
+    assert feedback["unrated_targets"] == ["hr__a"]

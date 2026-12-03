@@ -394,9 +394,11 @@ def test_summary_collects_distributions_and_verdicts() -> None:
     assert summary["misses"] == {"leave": 1, "balance": 1}
     assert summary["verdicts"]["hr__leave"] == {
         "useful": 1,
+        "partial": 0,
         "empty": 0,
         "error": 0,
         "wrong_tool": 0,
+        "unrated": 0,
         "is_error": 0,
     }
     assert summary["d30"] == {"retrieval_miss": 1, "selection_error": 0, "no_failure": 0}
@@ -766,3 +768,387 @@ def test_no_suspect_line_when_absent() -> None:
     assert summary["suspect_interleave"] == 0
     assert "suspect_interleave" not in replay.render_summary(summary)
     assert "suspect interleave" not in replay.render_rounds(cards)
+
+
+# ---------- B13：选择充分性 ----------
+
+
+def _invoke(
+    seq: int,
+    target: str,
+    *,
+    at: int = 0,
+    response: str = '{"data":[{"x":1}]}',
+    is_error: bool = False,
+) -> dict:
+    return rec(
+        seq,
+        "invoke_this_tool",
+        at=at,
+        args={"target": target},
+        response=response,
+        is_error=is_error,
+    )
+
+
+def _reported(
+    replay,
+    invokes: list[dict],
+    *,
+    verdicts: list[dict] | None = None,
+    extra_feedback: dict | None = None,
+):
+    seq = max(call["seq"] for call in invokes) + 1
+    records = [startup(), *invokes]
+    records.append(
+        report(
+            seq,
+            at=max(call["seq"] for call in invokes) + 1,
+            start_seq=invokes[0]["seq"],
+            args=_valid_args(tool_verdicts=verdicts or []),
+            extra_feedback=extra_feedback,
+        )
+    )
+    return replay.build_cards(records)
+
+
+def test_choice_summary_keeps_old_per_tool_table() -> None:
+    replay = load_script()
+    cards = _reported(
+        replay,
+        [
+            _invoke(1, "hr__a", at=0),
+            _invoke(2, "hr__b", at=1, response='{"data":[]}'),
+            _invoke(3, "hr__c", at=2),
+        ],
+        verdicts=[
+            {"target": "hr__a", "verdict": "useful"},
+            {"target": "hr__b", "verdict": "partial"},
+        ],
+        extra_feedback={"unrated_targets": ["hr__c"]},
+    )
+
+    text = replay.render_summary(replay.summarize(cards))
+
+    assert "## Per-tool verdicts" in text
+    assert "| target | useful | empty | error | wrong_tool | is_error |" in text
+    assert "| hr__a | 1 | 0 | 0 | 0 | 0 |" in text
+    # 旧表不渲染 partial / unrated 行（旧日志里这两个值不存在）。
+    assert "| hr__b | 0 | 0 | 0 | 0 | 0 |" not in text
+    assert "## Tool choice sufficiency" in text
+    assert (
+        "| target | useful | partial | empty | error | wrong_tool | unrated | is_error |"
+        in text
+    )
+    assert "| hr__b | 0 | 1 | 0 | 0 | 0 | 0 | 0 |" in text
+    assert "| hr__c | 0 | 0 | 0 | 0 | 0 | 1 | 0 |" in text
+    assert "unrated: 1/3 (33.3%)" in text
+
+
+def test_card_first_tool_hit_miss_unrated() -> None:
+    replay = load_script()
+
+    def rendered(verdicts: list[dict]) -> str:
+        return replay.render_rounds(
+            _reported(replay, [_invoke(1, "hr__a", at=0)], verdicts=verdicts)
+        )
+
+    assert "- first tool: hr__a=useful → hit" in rendered(
+        [{"target": "hr__a", "verdict": "useful"}]
+    )
+    assert "- first tool: hr__a=partial → miss" in rendered(
+        [{"target": "hr__a", "verdict": "partial"}]
+    )
+    assert "- first tool: hr__a=(unrated)" in rendered([])
+
+
+def test_unreported_card_has_objective_choice_lines_only() -> None:
+    replay = load_script()
+    cards = replay.build_cards(
+        [
+            startup(),
+            _invoke(1, "hr__a", at=0),
+            _invoke(2, "fin__b", at=1),
+        ]
+    )
+
+    text = replay.render_rounds(cards)
+
+    assert "- first tool: hr__a" in text
+    assert "- switches: hr__a→fin__b after data [cross-service]" in text
+    assert "(unrated)" not in text
+    assert "→ hit" not in text
+    assert "model:" not in text
+
+
+def test_card_switch_lines_show_result_and_model_reason() -> None:
+    replay = load_script()
+
+    useful = replay.render_rounds(
+        _reported(
+            replay,
+            [_invoke(1, "hr__a", at=0), _invoke(2, "hr__b", at=1)],
+            verdicts=[{"target": "hr__a", "verdict": "useful"}],
+        )
+    )
+    assert (
+        "- switches: hr__a→hr__b after data (model: useful → another piece)" in useful
+    )
+
+    gap = replay.render_rounds(
+        _reported(
+            replay,
+            [
+                _invoke(1, "hr__a", at=0, response='{"data":[]}'),
+                _invoke(2, "hr__b", at=1),
+            ],
+            verdicts=[{"target": "hr__a", "verdict": "partial"}],
+        )
+    )
+    assert (
+        "- switches: hr__a→hr__b after empty (model: partial → filling a gap)" in gap
+    )
+
+    cross = replay.render_rounds(
+        _reported(
+            replay,
+            [_invoke(1, "hr__a", at=0), _invoke(2, "fin__b", at=1)],
+            verdicts=[{"target": "hr__a", "verdict": "useful"}],
+        )
+    )
+    assert (
+        "- switches: hr__a→fin__b after data (model: useful → another piece) "
+        "[cross-service]" in cross
+    )
+
+
+def test_same_tool_run_is_compressed() -> None:
+    replay = load_script()
+    responses = ['{"data":[{"x":1}]}'] * 4 + ['{"data":[]}']
+    invokes = [
+        _invoke(index + 1, "hr__a", at=index, response=response)
+        for index, response in enumerate(responses)
+    ]
+
+    text = replay.render_rounds(_reported(replay, invokes))
+
+    assert "- same tool: hr__a ×5 (4 after data, 1 retry after empty)" in text
+
+
+def test_unrated_tools_line_and_legacy_feedback_fallback() -> None:
+    replay = load_script()
+    cards = _reported(
+        replay,
+        [_invoke(1, "hr__a", at=0), _invoke(2, "hr__c", at=1)],
+        verdicts=[{"target": "hr__a", "verdict": "useful"}],
+        extra_feedback={
+            "invokes": [
+                {"seq": 1, "target": "hr__a"},
+                {"seq": 2, "target": "hr__c"},
+            ]
+        },
+    )
+
+    text = replay.render_rounds(cards)
+
+    assert "- unrated tools: hr__c" in text
+    assert replay.summarize(cards)["unrated_numerator"] == 1
+
+
+def test_self_report_disagreement_when_useful_but_all_misses() -> None:
+    replay = load_script()
+    flagged = replay.render_rounds(
+        _reported(
+            replay,
+            [
+                _invoke(1, "hr__a", at=0, response='{"data":[]}'),
+                _invoke(2, "hr__a", at=1, is_error=True),
+            ],
+            verdicts=[{"target": "hr__a", "verdict": "useful"}],
+        )
+    )
+    assert "- [self-report disagrees with log] hr__a" in flagged
+
+    not_flagged = replay.render_rounds(
+        _reported(
+            replay,
+            [
+                _invoke(1, "hr__a", at=0),
+                _invoke(2, "hr__a", at=1),
+                _invoke(3, "hr__a", at=2, response='{"data":[]}'),
+                _invoke(4, "hr__b", at=3),
+            ],
+            verdicts=[{"target": "hr__a", "verdict": "useful"}],
+        )
+    )
+    assert "[self-report disagrees with log]" not in not_flagged
+
+
+def test_invoke_timeline_line_ends_with_result() -> None:
+    replay = load_script()
+    cards = replay.build_cards(
+        [
+            startup(),
+            _invoke(1, "hr__a", at=0, response='{"code":0,"data":[{"a":1}]}'),
+        ]
+    )
+
+    text = replay.render_rounds(cards)
+    invoke_line = next(line for line in text.splitlines() if "invoke_this_tool" in line)
+
+    assert invoke_line.endswith("| result=data")
+
+
+def test_summary_tool_choice_metrics() -> None:
+    replay = load_script()
+    records = [
+        startup(),
+        _invoke(1, "hr__a", at=0),
+        report(
+            2,
+            at=1,
+            start_seq=1,
+            args=_valid_args(tool_verdicts=[{"target": "hr__a", "verdict": "useful"}]),
+        ),
+        _invoke(3, "hr__a", at=2, response='{"data":[]}'),
+        _invoke(4, "hr__b", at=3),
+        report(
+            5,
+            at=4,
+            start_seq=3,
+            args=_valid_args(
+                tool_verdicts=[{"target": "hr__a", "verdict": "partial"}]
+            ),
+            extra_feedback={"unrated_targets": ["hr__b"]},
+        ),
+    ]
+    summary = replay.summarize(replay.build_cards(records))
+
+    assert summary["first_tool"] == {"hit": 1, "miss": 1, "unrated": 0}
+    # 汇总分布把 empty / error 归并为 miss，与 invoke_next_dist 对账。
+    assert summary["switch_reasons"] == {
+        "after miss / filling a gap / same-service": 1
+    }
+    assert summary["unrated_numerator"] == 1
+    assert summary["unrated_denominator"] == 3
+    assert summary["unrated_rate"] == 1 / 3
+
+    text = replay.render_summary(summary)
+    assert "first tool: hit=1 | miss=1 | unrated=0" in text
+    assert "- after miss / filling a gap / same-service: 1" in text
+    assert "unrated: 1/3 (33.3%)" in text
+
+
+def test_summary_ignores_unreported_rounds() -> None:
+    replay = load_script()
+    cards = replay.build_cards([startup(), _invoke(1, "hr__a", at=0)])
+
+    summary = replay.summarize(cards)
+
+    assert summary["first_tool"] == {"hit": 0, "miss": 0, "unrated": 0}
+    assert summary["switch_reasons"] == {}
+    assert summary["unrated_denominator"] == 0
+
+
+def test_unrated_tools_keep_first_invoke_order() -> None:
+    replay = load_script()
+    cards = _reported(
+        replay,
+        [
+            _invoke(1, "hr__c", at=0),
+            _invoke(2, "hr__a", at=1),
+            _invoke(3, "hr__b", at=2),
+        ],
+        verdicts=[{"target": "hr__b", "verdict": "useful"}],
+        extra_feedback={
+            "invokes": [
+                {"seq": 1, "target": "hr__c"},
+                {"seq": 2, "target": "hr__a"},
+                {"seq": 3, "target": "hr__b"},
+            ]
+        },
+    )
+
+    text = replay.render_rounds(cards)
+
+    assert "- unrated tools: hr__c, hr__a" in text
+
+
+def test_disagreement_counts_unknown_as_not_data() -> None:
+    replay = load_script()
+    cards = _reported(
+        replay,
+        [_invoke(1, "hr__a", at=0, response="not-json")],
+        verdicts=[{"target": "hr__a", "verdict": "useful"}],
+    )
+
+    text = replay.render_rounds(cards)
+
+    assert "- [self-report disagrees with log] hr__a" in text
+
+
+def test_first_tool_uses_first_invoke_even_without_target() -> None:
+    replay = load_script()
+    unknown_first = rec(1, "invoke_this_tool", at=0, args={}, response='{"data":[1]}')
+    cards = _reported(
+        replay,
+        [unknown_first, _invoke(2, "hr__a", at=1)],
+        verdicts=[{"target": "hr__a", "verdict": "useful"}],
+    )
+
+    text = replay.render_rounds(cards)
+    summary = replay.summarize(cards)
+
+    assert "- first tool: (unknown)=(unrated)" in text
+    assert summary["first_tool"] == {"hit": 0, "miss": 0, "unrated": 1}
+
+
+def test_unrated_tools_ignore_target_outside_card() -> None:
+    replay = load_script()
+    cards = _reported(
+        replay,
+        [_invoke(1, "hr__a", at=0)],
+        extra_feedback={"unrated_targets": ["hr__a", "hr__ghost"]},
+    )
+
+    text = replay.render_rounds(cards)
+    summary = replay.summarize(cards)
+
+    assert "hr__ghost" not in text
+    assert summary["unrated_numerator"] == 1
+    assert summary["unrated_denominator"] == 1
+
+
+def test_legacy_output_lines_are_preserved_in_order() -> None:
+    replay = load_script()
+    cards = replay.build_cards(sample_records())
+
+    text = replay.render_rounds(cards)
+    legacy = [
+        "# Round cards",
+        "## [reported] seq 3",
+        "- topic: leave",
+        "- user_message: q",
+        "- used_targets: ['hr__leave']",
+        "- tool_verdicts: hr__leave=useful",
+        "- outcome: done | usefulness: hit | issue_tags: -",
+        "- timeline:",
+        "  - 1: search_mcp_tool | keywords=['leave', 'balance']",
+        "  - 2: invoke_this_tool | hr__leave | shown_by=[1] | result=unknown",
+        "## [invalid] seq 4",
+        "## [orphan] seq 5",
+    ]
+    position = -1
+    for needle in legacy:
+        index = text.find(needle, position + 1)
+        assert index > position, needle
+        position = index
+
+    summary = replay.render_summary(replay.summarize(cards))
+    for needle in (
+        "## Self-reported distributions (model; corrected listed separately)",
+        "- usefulness: model [hit=1] | corrected [-]",
+        "## Per-tool verdicts",
+        "| hr__leave | 1 | 0 | 0 | 0 | 0 |",
+    ):
+        assert needle in summary

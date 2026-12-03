@@ -93,7 +93,8 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
                 "outcome": "done",
                 "usefulness": "hit",
                 "tool_verdicts": [
-                    {"target": "hr__get_leave_balance", "verdict": "useful"}
+                    {"target": "hr__get_leave_balance", "verdict": "useful"},
+                    {"target": "hr__search_employees", "verdict": "partial"},
                 ],
                 "model": "e2e",
             },
@@ -148,6 +149,7 @@ def test_feedback_round_is_linked_in_log(tmp_path: Path) -> None:
     ]
     assert feedback["unverified_claims"] == []
     assert feedback["unclaimed_invokes"] == []
+    assert feedback["unrated_targets"] == []
     assert report["args"]["intent"] == "check leave balance"
     assert report["args"]["model"] == "e2e"
 

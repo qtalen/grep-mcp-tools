@@ -349,6 +349,7 @@ async def test_valid_report_links_calls_and_writes_block(tmp_path: Path) -> None
         "usefulness": "hit",
         "friction": "  guessed the keyword  ",
         "issue_tags": ["vocab_gap"],
+        "tool_verdicts": [{"target": "hr__concept_hold", "verdict": "useful"}],
     }
     async with Client(proxy.mcp) as client:
         await client.call_tool("search_mcp_tool", {"keywords": ["概念板块", "成分股"]})
@@ -369,6 +370,7 @@ async def test_valid_report_links_calls_and_writes_block(tmp_path: Path) -> None
     ]
     assert feedback["unverified_claims"] == []
     assert feedback["unclaimed_invokes"] == []
+    assert feedback["unrated_targets"] == []
     assert report["args"]["friction"] == "guessed the keyword"  # 归一化后入库
     assert report["is_error"] is False
     assert report["error_kind"] is None
@@ -400,6 +402,7 @@ async def test_unclaimed_and_unverified_are_recorded(tmp_path: Path) -> None:
     feedback = calls[-1]["feedback"]
     assert feedback["unverified_claims"] == ["hr__concept_hold"]
     assert feedback["unclaimed_invokes"] == [calls[1]["seq"]]
+    assert feedback["unrated_targets"] == [calls[1]["args"]["target"]]
 
 
 async def test_invalid_report_does_not_close_window_and_can_be_reposted(
@@ -434,6 +437,7 @@ async def test_invalid_report_does_not_close_window_and_can_be_reposted(
     search, invalid, report = calls
     assert invalid["feedback"]["round_status"] == "invalid"
     assert "missing: intent" in invalid["feedback"]["issues"]
+    assert "unrated_targets" not in invalid["feedback"]
     assert invalid["args"] == {
         "user_message": "q",
         "used_targets": [],

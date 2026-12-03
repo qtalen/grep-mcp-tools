@@ -87,7 +87,7 @@ REPORT_TEXT_LIMITS: dict[str, int] = {
 
 OUTCOMES = frozenset({"done", "partial", "failed", "no_tool_needed"})
 USEFULNESS = frozenset({"hit", "re_searched", "miss"})
-VERDICTS = frozenset({"useful", "empty", "error", "wrong_tool"})
+VERDICTS = frozenset({"useful", "partial", "empty", "error", "wrong_tool"})
 PREV_VERDICTS = frozenset({"ok", "wrong", "n/a"})
 ISSUE_TAGS = frozenset(
     {
@@ -135,8 +135,8 @@ REPORT_DESCRIPTION = (
     "search_mcp_tool or invoke_this_tool, call report_mcp_usage once. "
     "Report how one user turn went: give the user's latest message verbatim, a "
     "short intent, the targets you used, the round outcome, and how useful the "
-    "search was. Optionally add per-tool verdicts, friction, issue tags, and a "
-    "follow-up verdict on the previous turn. If a report is rejected, fix the "
+    "search was. Rate every tool you invoked. Optionally add friction, issue "
+    "tags, and a follow-up verdict on the previous turn. If a report is rejected, fix the "
     "listed fields and call again (skip it in turns where you used neither "
     "tool)."
 )
@@ -153,8 +153,14 @@ REPORT_PARAM_DESCRIPTIONS: dict[str, str] = {
     "outcome": "Round outcome: done | partial | failed | no_tool_needed.",
     "usefulness": "Search usefulness: hit | re_searched | miss.",
     "tool_verdicts": (
-        "One entry per invoked tool: {target, verdict}, verdict is "
-        "useful | empty | error | wrong_tool (max 30)."
+        "Required whenever you invoked a tool this turn. One entry per distinct "
+        "tool you invoked, judged across all its calls together: {target, "
+        "verdict}. useful = you got everything you asked this tool for — if the "
+        "request needed several tools and each gave its own part, every one of "
+        "them is useful, and so is a tool that took several calls (paging, "
+        "several codes); partial = you asked this tool for something and it gave "
+        "only some of that; empty = it returned nothing usable; error = it "
+        "failed; wrong_tool = it was not the right tool for the job. Max 30."
     ),
     "friction": "What made this turn hard, in one or two sentences (max 800 chars).",
     "context": "Background the proxy cannot see, such as constraints (max 800 chars).",
@@ -382,6 +388,11 @@ def link_report(
     """把报告声称的 targets 与本轮真实调用对上，产出 ``feedback`` 核对块。"""
     claimed = list(dict.fromkeys(report.get("used_targets") or []))
     invoked = {event.target for event in window if event.kind == "invoke"}
+    rated = {
+        entry.get("target")
+        for entry in (report.get("tool_verdicts") or [])
+        if isinstance(entry, Mapping) and isinstance(entry.get("target"), str)
+    }
 
     searches = [event.seq for event in window if event.kind == "search"]
     invokes = [
@@ -394,6 +405,11 @@ def link_report(
         if event.kind == "invoke"
     ]
     status_calls = [event.seq for event in window if event.kind == "status"]
+    invoked_order = list(
+        dict.fromkeys(
+            item["target"] for item in invokes if isinstance(item["target"], str)
+        )
+    )
     unclaimed = [
         event.seq
         for event in window
@@ -414,4 +430,7 @@ def link_report(
         "unclaimed_invokes": unclaimed,
         "round_status": "reported" if has_round_work else "orphan",
         "truncated": list(truncated),
+        "unrated_targets": [
+            target for target in invoked_order if target not in rated
+        ],
     }

@@ -2,6 +2,7 @@
 
 > 状态：✅ 已归档 2026-12-01（实施与审核记录见归档 change；真实客户端证据 2026-12-01 到货：3 条 `reported`）；2026-12-02 两次归档后校准批已并入（① 指路句独立成段、`client` 读 `_meta` + `session.handshake`、入口工具假阳性剔除、回放 `no_failure`；② 命中率校准：握手 `instructions`、指路句改「写最终回复之前」、search 全分支尾句）
 > 形态：地基批
+> 2026-12-03 注：`tool_verdicts` 契约由 B13/D-43 修订（增 `partial`、`useful` 改「给全」、按 distinct target 聚合、描述层必填但漏评不判无效、核对块增 `unrated_targets`）；本文件其余内容为 B10 当时口径。
 
 ## 验收画面
 

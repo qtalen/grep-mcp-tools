@@ -29,6 +29,12 @@ from grep_mcp_tools.feedback import (  # noqa: E402
     FEEDBACK_GAP_SECONDS,
     POINTER_TEXT,
     REPORT_TOOL_NAME,
+    VERDICTS,
+)
+from invoke_results import (  # noqa: E402
+    MISS_RESULTS,
+    classify_invoke_result,
+    unrated_targets,
 )
 
 SEARCH_TOOL = "search_mcp_tool"
@@ -37,6 +43,16 @@ TASK_TOOLS = (SEARCH_TOOL, INVOKE_TOOL)
 TRANSPARENT_TOOLS = ("check_mcp_status", REPORT_TOOL_NAME)
 USEFULNESS = ("hit", "re_searched", "miss")
 OUTCOMES = ("done", "partial", "failed", "no_tool_needed")
+VERDICT_KEYS = ("useful", "partial", "empty", "error", "wrong_tool", "unrated")
+NEXT_DIST_KEYS = (
+    "end",
+    "same_after_data",
+    "same_after_miss",
+    "same_after_unknown",
+    "switch_after_data",
+    "switch_after_miss",
+    "switch_after_unknown",
+)
 
 METRIC_ORDER = (
     "search_to_invoke_rate",
@@ -57,6 +73,11 @@ METRIC_ORDER = (
     "prev_round_wrong_rate",
     "wrong_tool_rate",
     "never_shown_invoke_rate",
+    "single_tool_round_share",
+    "invoke_next_dist",
+    "first_tool_useful_rate",
+    "tool_verdict_dist",
+    "unrated_target_rate",
     "invoke_error_rate",
     "response_chars_by_branch",
     "duration_ms_p50",
@@ -149,6 +170,36 @@ def _rate(numerator: int, denominator: int) -> float | None:
 def _args(record: dict) -> dict:
     args = record.get("args")
     return args if isinstance(args, dict) else {}
+
+
+def _invoke_target(record: dict) -> str | None:
+    target = _args(record).get("target")
+    return target if isinstance(target, str) else None
+
+
+def _invoke_sequence(
+    invokes: Sequence[dict],
+) -> tuple[list[str], list[str], Counter[str]]:
+    """按 seq 排好的 invoke 序列 → distinct targets、结果分类、下一条桶计数。"""
+    targets: list[str] = []
+    for record in invokes:
+        target = _invoke_target(record)
+        if target is not None and target not in targets:
+            targets.append(target)
+    results = [classify_invoke_result(record) for record in invokes]
+    next_dist: Counter[str] = Counter()
+    for index, record in enumerate(invokes):
+        if index + 1 == len(invokes):
+            next_dist["end"] += 1
+            continue
+        kind = (
+            "same"
+            if _invoke_target(record) == _invoke_target(invokes[index + 1])
+            else "switch"
+        )
+        suffix = "miss" if results[index] in MISS_RESULTS else results[index]
+        next_dist[f"{kind}_after_{suffix}"] += 1
+    return targets, results, next_dist
 
 
 def _settings(instance_records: Sequence[dict]) -> tuple[bool, int]:
@@ -275,6 +326,14 @@ def compute_metrics(records: Sequence[dict]) -> dict:
     prev_wrong = 0
     verdict_targets = 0
     wrong_verdicts = 0
+    single_den = 0
+    single_num = 0
+    next_dist: Counter = Counter()
+    first_den = 0
+    first_num = 0
+    verdict_dist = {key: 0 for key in (*VERDICTS, "unrated")}
+    unrated_num = 0
+    unrated_den = 0
 
     feedback_by_instance: dict[str, bool] = {}
     fallback_by_instance: dict[str, int] = {}
@@ -372,16 +431,20 @@ def compute_metrics(records: Sequence[dict]) -> dict:
                 prev_ok += 1
             elif verdict == "wrong":
                 prev_wrong += 1
+            rated: dict[str, str] = {}
             verdicts = args.get("tool_verdicts")
             if isinstance(verdicts, list):
                 for entry in verdicts:
                     if not isinstance(entry, dict):
                         continue
-                    if entry.get("verdict") is None or entry.get("target") is None:
-                        continue
-                    verdict_targets += 1
-                    if entry.get("verdict") == "wrong_tool":
-                        wrong_verdicts += 1
+                    target = entry.get("target")
+                    value = entry.get("verdict")
+                    if isinstance(target, str) and isinstance(value, str):
+                        rated[target] = value
+            for value in rated.values():
+                verdict_targets += 1
+                if value == "wrong_tool":
+                    wrong_verdicts += 1
 
     cards = build_cards(records, FEEDBACK_GAP_SECONDS)
     round_cards = [
@@ -395,6 +458,53 @@ def compute_metrics(records: Sequence[dict]) -> dict:
         for card in round_cards
         if sum(1 for call in card.calls if call.get("tool") == SEARCH_TOOL) >= 10
     )
+
+    for card in round_cards:
+        invokes = sorted(
+            [call for call in card.calls if call.get("tool") == INVOKE_TOOL],
+            key=lambda record: record.get("seq", 0),
+        )
+        if not invokes:
+            continue
+        targets, results, card_next = _invoke_sequence(invokes)
+        next_dist.update(card_next)
+
+        single_den += 1
+        if len(targets) == 1 and "data" in results:
+            single_num += 1
+
+        if card.status != "reported":
+            continue
+
+        rated: dict[str, str] = {}
+        verdicts = card.report_args.get("tool_verdicts") or []
+        for entry in verdicts:
+            if not isinstance(entry, dict):
+                continue
+            target = entry.get("target")
+            value = entry.get("verdict")
+            if isinstance(target, str) and isinstance(value, str):
+                rated[target] = value
+
+        first_den += 1
+        if rated.get(_invoke_target(invokes[0])) == "useful":
+            first_num += 1
+
+        # 存储的漏评按代理侧完整窗口写；窗口切轮时只保留卡片内的 target，
+        # 保证分子不超过分母。
+        unrated = [
+            target
+            for target in unrated_targets(card.feedback, card.report_args)
+            if target in targets
+        ]
+        unrated_num += len(unrated)
+        unrated_den += len(targets)
+
+        for value in rated.values():
+            if value in VERDICTS:
+                verdict_dist[value] += 1
+        verdict_dist["unrated"] += len(unrated)
+
     coverage_denominator = 0
     coverage_numerator = 0
     for card in round_cards:
@@ -427,6 +537,11 @@ def compute_metrics(records: Sequence[dict]) -> dict:
         "prev_round_wrong_rate": _rate(prev_wrong, prev_ok + prev_wrong),
         "wrong_tool_rate": _rate(wrong_verdicts, verdict_targets),
         "never_shown_invoke_rate": _rate(never_shown, feedback_invokes),
+        "single_tool_round_share": _rate(single_num, single_den),
+        "invoke_next_dist": {key: next_dist.get(key, 0) for key in NEXT_DIST_KEYS},
+        "first_tool_useful_rate": _rate(first_num, first_den),
+        "tool_verdict_dist": {key: verdict_dist[key] for key in VERDICT_KEYS},
+        "unrated_target_rate": _rate(unrated_num, unrated_den),
         "invoke_error_rate": _rate(invoke_errors, n_invokes),
         "response_chars_by_branch": {
             branch: {

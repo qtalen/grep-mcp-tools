@@ -60,3 +60,15 @@ def test_readme_used_targets_excludes_entry_tools() -> None:
         "report_mcp_usage",
     ):
         assert name in text
+
+
+# ---------- B13：partial、漏评与选择充分性 ----------
+
+
+def test_readme_documents_partial_and_unrated() -> None:
+    text = read_readme()
+    assert "`partial`" in text
+    assert "unrated_targets" in text
+    assert "does not reject a report that omits" in text
+    assert "single_tool_round_share" in text
+    assert "unrated_target_rate" in text

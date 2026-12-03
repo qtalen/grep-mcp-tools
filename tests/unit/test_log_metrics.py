@@ -550,3 +550,285 @@ def test_unreadable_log_exits_nonzero(tmp_path: Path, capsys):
     code = module.main(["--log", str(tmp_path / "missing.jsonl")])
     assert code == 2
     assert "cannot read" in capsys.readouterr().err
+
+
+def test_empty_log_selection_metrics(tmp_path: Path):
+    module = load_script()
+    metrics = module.compute_metrics([])["metrics"]
+    assert metrics["single_tool_round_share"] is None
+    assert metrics["first_tool_useful_rate"] is None
+    assert metrics["unrated_target_rate"] is None
+    assert metrics["invoke_next_dist"] == {
+        "end": 0,
+        "same_after_data": 0,
+        "same_after_miss": 0,
+        "same_after_unknown": 0,
+        "switch_after_data": 0,
+        "switch_after_miss": 0,
+        "switch_after_unknown": 0,
+    }
+    assert metrics["tool_verdict_dist"] == {
+        "useful": 0,
+        "partial": 0,
+        "empty": 0,
+        "error": 0,
+        "wrong_tool": 0,
+        "unrated": 0,
+    }
+
+
+def test_single_tool_round_share():
+    module = load_script()
+    records = [
+        startup(),
+        # 单工具两次 (data, empty)：计入。
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response='{"data": [{"id": 1}]}'),
+        call(2, "invoke_this_tool", at=1, args={"target": "a"}, response='{"data": []}'),
+        report(3, at=2, round_start_seq=1),
+        # 单工具全 empty/error：不计入。
+        call(4, "invoke_this_tool", at=10, args={"target": "b"}, response='{"data": []}'),
+        call(5, "invoke_this_tool", at=11, args={"target": "b"}, is_error=True),
+        report(6, at=12, round_start_seq=4),
+        # 只调一次且 data：计入。
+        call(7, "invoke_this_tool", at=20, args={"target": "c"}, response='{"data": [1]}'),
+        report(8, at=21, round_start_seq=7),
+        # 无 invoke 的轮：不进分母。
+        call(9, "search_mcp_tool", at=30, branch="matches", hits=1),
+        report(10, at=31, round_start_seq=9),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+    assert metrics["single_tool_round_share"] == 2 / 3
+
+
+def test_invoke_next_dist():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response='{"data": [1]}'),
+        call(2, "invoke_this_tool", at=1, args={"target": "a"}, response='{"data": []}'),
+        call(3, "invoke_this_tool", at=2, args={"target": "b"}, response='{"data": [2]}'),
+        report(4, at=3, round_start_seq=1),
+        # 两次 invoke 中间夹 search 仍算相邻：switch_after_data。
+        call(5, "invoke_this_tool", at=10, args={"target": "c"}, response='{"data": [3]}'),
+        call(6, "search_mcp_tool", at=11, branch="matches", hits=1),
+        call(7, "invoke_this_tool", at=12, args={"target": "d"}, response='{"data": [4]}'),
+        report(8, at=13, round_start_seq=5),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+    assert metrics["invoke_next_dist"] == {
+        "end": 2,
+        "same_after_data": 1,
+        "same_after_miss": 0,
+        "same_after_unknown": 0,
+        "switch_after_data": 1,
+        "switch_after_miss": 1,
+        "switch_after_unknown": 0,
+    }
+
+
+def test_invoke_next_dist_unknown_not_counted_as_miss():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response="plain text"),
+        call(2, "invoke_this_tool", at=1, args={"target": "b"}, response='{"data": [1]}'),
+        report(3, at=2, round_start_seq=1),
+    ]
+    dist = module.compute_metrics(records)["metrics"]["invoke_next_dist"]
+    assert dist["switch_after_unknown"] == 1
+    assert dist["switch_after_miss"] == 0
+    assert dist["same_after_miss"] == 0
+    assert dist["end"] == 1
+
+
+def test_first_tool_useful_rate():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response='{"data": [1]}'),
+        call(2, "invoke_this_tool", at=1, args={"target": "b"}, response='{"data": [2]}'),
+        report(
+            3,
+            at=2,
+            round_start_seq=1,
+            args={"tool_verdicts": [{"target": "a", "verdict": "useful"}]},
+        ),
+        # 最先工具评 partial：算 miss。
+        call(4, "invoke_this_tool", at=10, args={"target": "c"}, response='{"data": [3]}'),
+        report(
+            5,
+            at=11,
+            round_start_seq=4,
+            args={"tool_verdicts": [{"target": "c", "verdict": "partial"}]},
+        ),
+        # 未评：算 miss。
+        call(6, "invoke_this_tool", at=20, args={"target": "d"}, response='{"data": [4]}'),
+        report(7, at=21, round_start_seq=6),
+        # 无 invoke 的 reported 轮：不进分母。
+        call(8, "search_mcp_tool", at=30, branch="matches", hits=1),
+        report(9, at=31, round_start_seq=8),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+    assert metrics["first_tool_useful_rate"] == 1 / 3
+
+
+def test_tool_verdict_dist_counts_last_verdict_and_unrated():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response='{"data": [1]}'),
+        call(2, "invoke_this_tool", at=1, args={"target": "b"}, response='{"data": [2]}'),
+        call(3, "invoke_this_tool", at=2, args={"target": "c"}, response='{"data": [3]}'),
+        call(4, "invoke_this_tool", at=3, args={"target": "d"}, response='{"data": [4]}'),
+        call(
+            5,
+            "report_mcp_usage",
+            at=4,
+            args={
+                "tool_verdicts": [
+                    {"target": "a", "verdict": "useful"},
+                    {"target": "b", "verdict": "partial"},
+                    {"target": "c", "verdict": "empty"},
+                ]
+            },
+            feedback={
+                "round_status": "reported",
+                "round_start_seq": 1,
+                "unrated_targets": ["d"],
+            },
+        ),
+        # 同 target 先 wrong_tool 再 partial：只按 partial 计一次。
+        call(6, "invoke_this_tool", at=10, args={"target": "x"}, response='{"data": [4]}'),
+        call(
+            7,
+            "report_mcp_usage",
+            at=11,
+            args={
+                "tool_verdicts": [
+                    {"target": "x", "verdict": "wrong_tool"},
+                    {"target": "x", "verdict": "partial"},
+                ]
+            },
+            feedback={"round_status": "reported", "round_start_seq": 6},
+        ),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+    assert metrics["tool_verdict_dist"] == {
+        "useful": 1,
+        "partial": 2,
+        "empty": 1,
+        "error": 0,
+        "wrong_tool": 0,
+        "unrated": 1,
+    }
+
+
+def test_unrated_target_rate_uses_field_then_fallback():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response='{"data": [1]}'),
+        call(2, "invoke_this_tool", at=1, args={"target": "b"}, response='{"data": [2]}'),
+        call(3, "invoke_this_tool", at=2, args={"target": "c"}, response='{"data": [3]}'),
+        # 有 feedback.unrated_targets：直接用。
+        call(
+            4,
+            "report_mcp_usage",
+            at=3,
+            args={"tool_verdicts": [{"target": "a", "verdict": "useful"}]},
+            feedback={
+                "round_status": "reported",
+                "round_start_seq": 1,
+                "unrated_targets": ["b", "c"],
+            },
+        ),
+        call(5, "invoke_this_tool", at=10, args={"target": "a"}, response='{"data": [4]}'),
+        call(6, "invoke_this_tool", at=11, args={"target": "b"}, response='{"data": [5]}'),
+        call(7, "invoke_this_tool", at=12, args={"target": "c"}, response='{"data": [6]}'),
+        # 同 target 再调一次：分母仍按 distinct target 计，不按调用次数。
+        call(8, "invoke_this_tool", at=13, args={"target": "a"}, response='{"data": [7]}'),
+        # 无该字段：用 feedback.invokes − args.tool_verdicts 补算。
+        call(
+            9,
+            "report_mcp_usage",
+            at=14,
+            args={"tool_verdicts": [{"target": "a", "verdict": "useful"}]},
+            feedback={
+                "round_status": "reported",
+                "round_start_seq": 5,
+                "invokes": [{"target": "a"}, {"target": "b"}, {"target": "c"}],
+            },
+        ),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+    assert metrics["unrated_target_rate"] == 4 / 6
+
+
+def test_wrong_tool_rate_counts_distinct_target_last_verdict():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "x"}, response='{"data": [1]}'),
+        call(2, "invoke_this_tool", at=1, args={"target": "y"}, response='{"data": [2]}'),
+        report(
+            3,
+            at=2,
+            round_start_seq=1,
+            args={
+                "tool_verdicts": [
+                    {"target": "x", "verdict": "wrong_tool"},
+                    {"target": "x", "verdict": "partial"},
+                    {"target": "y", "verdict": "partial"},
+                ]
+            },
+        ),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+    assert metrics["wrong_tool_rate"] == 0.0
+
+
+def test_objective_metrics_include_unreported_rounds_and_error_as_miss():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "e"}, is_error=True),
+        call(2, "invoke_this_tool", at=1, args={"target": "e"}, response='{"data": [1]}'),
+        call(3, "invoke_this_tool", at=2, args={"target": "f"}, response='{"data": []}'),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+
+    # 客观两项含 unreported 轮；error 与 empty 同归 miss。
+    assert metrics["single_tool_round_share"] == 0.0
+    assert metrics["first_tool_useful_rate"] is None
+    assert metrics["invoke_next_dist"] == {
+        "end": 1,
+        "same_after_data": 0,
+        "same_after_miss": 1,
+        "same_after_unknown": 0,
+        "switch_after_data": 1,
+        "switch_after_miss": 0,
+        "switch_after_unknown": 0,
+    }
+
+
+def test_unrated_target_rate_ignores_stored_target_outside_card():
+    module = load_script()
+    records = [
+        startup(),
+        call(1, "invoke_this_tool", at=0, args={"target": "a"}, response='{"data": [1]}'),
+        call(
+            2,
+            "report_mcp_usage",
+            at=1,
+            feedback={
+                "round_status": "reported",
+                "round_start_seq": 1,
+                # 时间窗把该轮切开时，存储字段可能含卡片外 target。
+                "unrated_targets": ["a", "ghost"],
+            },
+        ),
+    ]
+    metrics = module.compute_metrics(records)["metrics"]
+
+    assert metrics["unrated_target_rate"] == 1.0
+    assert metrics["tool_verdict_dist"]["unrated"] == 1

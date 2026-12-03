@@ -11,6 +11,8 @@ import pytest
 
 from grep_mcp_tools.feedback import (
     REPORT_ARGS_LIMIT,
+    REPORT_DESCRIPTION,
+    REPORT_PARAM_DESCRIPTIONS,
     REPORT_RESPONSE_LIMIT,
     REPORT_TEXT_LIMITS,
     rejection_text,
@@ -178,3 +180,57 @@ def test_rejection_text_lists_issues_and_clips_echo() -> None:
 def test_limits_are_independent_of_three_tools() -> None:
     assert REPORT_ARGS_LIMIT == 20000
     assert REPORT_RESPONSE_LIMIT == 2000
+
+
+# ---------- B13：partial 扩档与描述层必填 ----------
+
+
+def test_partial_verdict_is_accepted() -> None:
+    result = validate_report(
+        base(tool_verdicts=[{"target": "hr__x", "verdict": "partial"}])
+    )
+
+    assert result.issues == []
+    assert result.report["tool_verdicts"] == [
+        {"target": "hr__x", "verdict": "partial"}
+    ]
+
+
+def test_partial_verdict_bad_type_is_invalid() -> None:
+    result = validate_report(
+        base(tool_verdicts=[{"target": "hr__x", "verdict": ["partial"]}])
+    )
+
+    assert result.report is None
+    assert "bad tool_verdicts: 0" in result.issues
+
+
+def test_tool_verdicts_description_locks_semantics() -> None:
+    text = REPORT_PARAM_DESCRIPTIONS["tool_verdicts"]
+
+    assert "Required whenever" in text
+    assert "every one of them is useful" in text
+    assert "gave only some of that" in text
+    assert "distinct tool" in text
+    assert "partial" in text
+    assert "Max 30" in text
+
+
+def test_report_description_replaces_optional_verdicts() -> None:
+    assert "Rate every tool you invoked." in REPORT_DESCRIPTION
+    assert "Optionally add per-tool verdicts" not in REPORT_DESCRIPTION
+
+
+def test_duplicate_target_verdicts_kept_and_valid() -> None:
+    """同一 target 两条评价不判无效；离线聚合取最后一条。"""
+    result = validate_report(
+        base(
+            tool_verdicts=[
+                {"target": "hr__x", "verdict": "partial"},
+                {"target": "hr__x", "verdict": "useful"},
+            ]
+        )
+    )
+
+    assert result.issues == []
+    assert len(result.report["tool_verdicts"]) == 2

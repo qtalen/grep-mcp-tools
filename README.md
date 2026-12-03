@@ -368,7 +368,7 @@ Report fields (all optional at the protocol layer; the proxy validates them itse
 | `used_targets` | Upstream targets (`server__tool`) invoked this turn, copied exactly; never list the proxy's own tools (`search_mcp_tool` / `invoke_this_tool` / `check_mcp_status` / `report_mcp_usage`); required, may be empty, ≤30. |
 | `outcome` | `done` / `partial` / `failed` / `no_tool_needed` (required). |
 | `usefulness` | `hit` / `re_searched` / `miss` (required). |
-| `tool_verdicts` | Per-tool `{target, verdict}`, verdict `useful` / `empty` / `error` / `wrong_tool`. |
+| `tool_verdicts` | One entry per distinct upstream tool invoked this turn, judged across all its calls together: `{target, verdict}` with verdicts `useful` / `partial` / `empty` / `error` / `wrong_tool` (≤30). The product copy says to fill it whenever a tool was invoked, but the proxy does not reject a report that omits some targets; it records the missing ones in `feedback.unrated_targets`. |
 | `friction`, `context`, `notes` | Free text (≤800 each). |
 | `issue_tags` | `vocab_gap` / `param_confusion` / `desc_unclear` / `upstream_error` / `tool_useless` / `entry_tool_blind_spot` / `other`. |
 | `irrelevant_targets`, `topic`, `is_followup`, `prev_round_verdict`, `model` | Extra signals for offline analysis. |
@@ -383,7 +383,11 @@ uv run python tools/feedback_replay.py call_log.jsonl --annotations call_log.ann
 It prints one Markdown card per round (`reported` / `unreported` / `orphan` /
 `invalid`) plus a summary; `--out DIR` writes `rounds.md` and `summary.md` instead. The
 summary includes a D-30 attribution column derived from the model's own `usefulness` /
-`outcome` — self-reported, not a judge verdict.
+`outcome` — self-reported, not a judge verdict. Each card also carries a
+selection-sufficiency view: per-tool verdicts (including `partial` and `unrated`), the
+first tool's hit/miss, each switch's reason, compressed same-tool runs, and
+self-report/log disagreements. Invoke timeline lines end with
+`result=data|empty|error|unknown`, an offline heuristic over the upstream response shape.
 
 With `--feedback`, call records also carry `concurrent` (true when another call was
 already in flight when this one started). Replay marks such rounds as **suspect
@@ -409,7 +413,9 @@ It prints the fixed metrics vocabulary from `docs/design/metrics.md` and, with
 `--baseline-before`, a before/after table with deltas. `--append` writes one JSON line to
 `call_log.metrics.jsonl` next to the log unless a path is given; existing lines are never
 rewritten. Rounds use the same `reported`-closes / 600-second-idle split as the replay
-script.
+script. The vocabulary includes five selection-sufficiency metrics
+(`single_tool_round_share`, `invoke_next_dist`, `first_tool_useful_rate`,
+`tool_verdict_dist`, `unrated_target_rate`).
 
 **Privacy: this log contains raw user messages.** Enable it only for testing and
 diagnosis, keep the log local, and never commit it (`call_log.jsonl`,

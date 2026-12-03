@@ -29,7 +29,17 @@ from typing import Any, Iterable, Sequence
 from grep_mcp_tools.feedback import (
     FEEDBACK_GAP_SECONDS,
     REPORT_TOOL_NAME,
+    VERDICTS,
     is_entry_tool_claim,
+)
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+from invoke_results import (  # noqa: E402
+    MISS_RESULTS,
+    classify_invoke_result,
+    unrated_targets,
 )
 
 DEFAULT_GAP_MINUTES = FEEDBACK_GAP_SECONDS / 60.0
@@ -328,7 +338,124 @@ def _effective(card: Card, key: str) -> Any:
 
 
 def _new_verdict_row() -> dict[str, int]:
-    return {"useful": 0, "empty": 0, "error": 0, "wrong_tool": 0, "is_error": 0}
+    return {
+        "useful": 0,
+        "partial": 0,
+        "empty": 0,
+        "error": 0,
+        "wrong_tool": 0,
+        "unrated": 0,
+        "is_error": 0,
+    }
+
+
+def _invoke_calls(card: Card) -> list[dict]:
+    """卡内 invoke 调用，按 seq 升序。"""
+    return sorted(
+        [call for call in card.calls if call.get("tool") == "invoke_this_tool"],
+        key=lambda call: call.get("seq", 0),
+    )
+
+
+def _call_target(call: dict) -> str | None:
+    args = call.get("args")
+    if isinstance(args, dict) and isinstance(args.get("target"), str):
+        return args["target"]
+    return None
+
+
+def _card_targets(invoke_calls: Sequence[dict]) -> list[str]:
+    """target 去重、保留首次出现顺序。"""
+    targets: list[str] = []
+    for call in invoke_calls:
+        target = _call_target(call)
+        if target is not None and target not in targets:
+            targets.append(target)
+    return targets
+
+
+def _rated_verdicts(card: Card) -> dict[str, str]:
+    """reported 卡的自报裁决，同 target 后写覆盖前写（last-wins）。"""
+    rated: dict[str, str] = {}
+    if card.status != "reported":
+        return rated
+    for entry in card.report_args.get("tool_verdicts") or []:
+        if not isinstance(entry, dict):
+            continue
+        target = entry.get("target")
+        verdict = entry.get("verdict")
+        if isinstance(target, str) and isinstance(verdict, str) and verdict in VERDICTS:
+            rated[target] = verdict
+    return rated
+
+
+def _switch_reason(verdict: str | None) -> str:
+    if verdict == "useful":
+        return "another piece"
+    if verdict in {"partial", "empty", "error", "wrong_tool"}:
+        return "filling a gap"
+    return "unrated"
+
+
+def _is_cross_service(first: str, second: str) -> bool:
+    if "__" not in first or "__" not in second:
+        return False
+    return first.split("__", 1)[0] != second.split("__", 1)[0]
+
+
+def _switch_events(
+    invoke_calls: Sequence[dict],
+) -> list[tuple[dict, str, str]]:
+    """相邻 invoke 的 target 变化：返回 (前一条调用, 前 target, 新 target)。"""
+    events: list[tuple[dict, str, str]] = []
+    prev_call: dict | None = None
+    prev_target: str | None = None
+    for call in invoke_calls:
+        target = _call_target(call)
+        if target is None:
+            continue
+        if prev_target is not None and target != prev_target:
+            events.append((prev_call, prev_target, target))  # type: ignore[arg-type]
+        prev_call = call
+        prev_target = target
+    return events
+
+
+_RESULT_LABELS = {
+    "data": "after data",
+    "empty": "retry after empty",
+    "error": "retry after error",
+    "unknown": "after unknown",
+}
+
+
+def _same_tool_segments(
+    invoke_calls: Sequence[dict],
+) -> list[tuple[str, int, Counter[str]]]:
+    """同 target 的极大连续段（长度 ≥2）及其结果计数。"""
+    segments: list[tuple[str, int, Counter[str]]] = []
+    current_target: str | None = None
+    current: list[dict] = []
+
+    def flush() -> None:
+        if current_target is not None and len(current) >= 2:
+            # 按段内每条调用自身的结果计数（用户批准的示例：5 次全 data 为
+            # "5 after data"），与汇总 invoke_next_dist 的“前一条”分桶是两回事。
+            results: Counter[str] = Counter(
+                classify_invoke_result(call) for call in current
+            )
+            segments.append((current_target, len(current), results))
+
+    for call in invoke_calls:
+        target = _call_target(call)
+        if target is None or target != current_target:
+            flush()
+            current_target = target
+            current = [] if target is None else [call]
+        else:
+            current.append(call)
+    flush()
+    return segments
 
 
 def _d30_bucket(usefulness: Any, outcome: Any) -> str:
@@ -368,6 +495,10 @@ def summarize(cards: Sequence[Card]) -> dict[str, Any]:
     unverified_rounds = 0
     reported_rounds = 0
     suspect_interleave = 0
+    first_tool: Counter[str] = Counter({"hit": 0, "miss": 0, "unrated": 0})
+    switch_reasons: Counter[str] = Counter()
+    unrated_numerator = 0
+    unrated_denominator = 0
 
     for card in cards:
         if _is_suspect(card):
@@ -406,17 +537,38 @@ def summarize(cards: Sequence[Card]) -> dict[str, Any]:
                     for keyword in _args_dict(call).get("keywords") or []:
                         misses[keyword] += 1
 
-        for entry in args.get("tool_verdicts") or []:
-            target = entry.get("target")
-            verdict = entry.get("verdict")
-            if not isinstance(target, str) or verdict not in {
-                "useful",
-                "empty",
-                "error",
-                "wrong_tool",
-            }:
-                continue
+        invoke_calls = _invoke_calls(card)
+        targets = _card_targets(invoke_calls)
+        rated = _rated_verdicts(card)
+        for target, verdict in rated.items():
             verdicts.setdefault(target, _new_verdict_row())[verdict] += 1
+        card_unrated = [
+            target
+            for target in unrated_targets(card.feedback, args)
+            if target in targets
+        ]
+        for target in card_unrated:
+            verdicts.setdefault(target, _new_verdict_row())["unrated"] += 1
+        unrated_denominator += len(targets)
+        unrated_numerator += len(card_unrated)
+        if invoke_calls:
+            first_target = _call_target(invoke_calls[0])
+            first_verdict = rated.get(first_target) if first_target is not None else None
+            if first_verdict == "useful":
+                first_tool["hit"] += 1
+            elif first_verdict is None:
+                first_tool["unrated"] += 1
+            else:
+                first_tool["miss"] += 1
+        for prev_call, prev_target, target in _switch_events(invoke_calls):
+            result = classify_invoke_result(prev_call)
+            suffix = "miss" if result in MISS_RESULTS else result
+            reason = _switch_reason(rated.get(prev_target))
+            cross = _is_cross_service(prev_target, target)
+            switch_reasons[
+                f"after {suffix} / {reason} / "
+                f"{'cross-service' if cross else 'same-service'}"
+            ] += 1
 
         for tag in _effective(card, "issue_tags") or []:
             issue_tags[tag] += 1
@@ -465,6 +617,13 @@ def summarize(cards: Sequence[Card]) -> dict[str, Any]:
         "corrected_outcome": dict(corrected_outcome),
         "issue_tags": dict(issue_tags),
         "verdicts": verdicts,
+        "first_tool": dict(first_tool),
+        "switch_reasons": dict(switch_reasons),
+        "unrated_numerator": unrated_numerator,
+        "unrated_denominator": unrated_denominator,
+        "unrated_rate": (
+            unrated_numerator / unrated_denominator if unrated_denominator else 0.0
+        ),
         "misses": dict(misses),
         "d30": dict(d30),
         "loose": {"total": loose_total, "claimed": loose_claimed},
@@ -516,7 +675,98 @@ def _render_call(call: dict) -> str:
             parts.append(f"loose={loose}")
     if call.get("is_error"):
         parts.append(f"error={call.get('error_kind')}")
+    if tool == "invoke_this_tool":
+        parts.append("result=" + classify_invoke_result(call))
     return " | ".join(parts)
+
+
+def _render_choice_block(card: Card) -> list[str]:
+    """卡片的工具选择充分性行（objective 部分所有人都有，主观部分仅 reported）。"""
+    invoke_calls = _invoke_calls(card)
+    if not invoke_calls:
+        return []
+    targets = _card_targets(invoke_calls)
+    if not targets:
+        return []
+    reported = card.status == "reported"
+    rated = _rated_verdicts(card)
+    target_counts = Counter(
+        target for target in (_call_target(call) for call in invoke_calls) if target
+    )
+    lines: list[str] = []
+
+    if reported:
+        parts = []
+        for target in targets:
+            count = target_counts[target]
+            suffix = "call" if count == 1 else "calls"
+            if target in rated:
+                parts.append(f"{target}={rated[target]} ({count} {suffix})")
+            else:
+                parts.append(f"{target}=(unrated, {count} {suffix})")
+        lines.append("- tool verdicts: " + " | ".join(parts))
+
+        first_target = _call_target(invoke_calls[0])
+        first_verdict = rated.get(first_target) if first_target is not None else None
+        if first_target is None:
+            lines.append("- first tool: (unknown)=(unrated)")
+        elif first_verdict is None:
+            lines.append(f"- first tool: {first_target}=(unrated)")
+        else:
+            mark = "hit" if first_verdict == "useful" else "miss"
+            lines.append(f"- first tool: {first_target}={first_verdict} → {mark}")
+    else:
+        first_target = _call_target(invoke_calls[0])
+        lines.append(
+            f"- first tool: {first_target}"
+            if first_target is not None
+            else "- first tool: (unknown)"
+        )
+
+    for prev_call, prev_target, target in _switch_events(invoke_calls):
+        line = (
+            f"- switches: {prev_target}→{target} after "
+            f"{classify_invoke_result(prev_call)}"
+        )
+        if reported:
+            line += (
+                f" (model: {rated.get(prev_target) or 'unrated'} → "
+                f"{_switch_reason(rated.get(prev_target))})"
+            )
+        if _is_cross_service(prev_target, target):
+            line += " [cross-service]"
+        lines.append(line)
+
+    for target, count, results in _same_tool_segments(invoke_calls):
+        items = ", ".join(
+            f"{results[result]} {_RESULT_LABELS[result]}"
+            for result in ("data", "empty", "error", "unknown")
+            if results[result]
+        )
+        lines.append(f"- same tool: {target} ×{count} ({items})")
+
+    if reported:
+        missing = [
+            target
+            for target in unrated_targets(card.feedback, card.report_args)
+            if target in targets
+        ]
+        if missing:
+            lines.append("- unrated tools: " + ", ".join(missing))
+
+        flagged = []
+        for target in targets:
+            if rated.get(target) != "useful":
+                continue
+            calls = [call for call in invoke_calls if _call_target(call) == target]
+            if all(classify_invoke_result(call) != "data" for call in calls):
+                flagged.append(target)
+        if flagged:
+            lines.append(
+                "- [self-report disagrees with log] " + ", ".join(flagged)
+            )
+
+    return lines
 
 
 def render_rounds(cards: Sequence[Card]) -> str:
@@ -569,6 +819,7 @@ def render_rounds(cards: Sequence[Card]) -> str:
             lines.append("- timeline:")
             for call in card.calls:
                 lines.append(f"  - {_render_call(call)}")
+        lines.extend(_render_choice_block(card))
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -622,10 +873,45 @@ def render_summary(summary: dict[str, Any]) -> str:
         )
         lines.append("|---|---|---|---|---|---|")
         for target, row in sorted(summary["verdicts"].items()):
+            # 旧表只承载四值 verdict；partial / unrated 是 B13 新增列，只进新表。
+            # 全零行会让旧表把“评了 partial / 漏评”误显示成“没评”。
+            if not any(
+                row[key] for key in ("useful", "empty", "error", "wrong_tool", "is_error")
+            ):
+                continue
             lines.append(
                 f"| {target} | {row['useful']} | {row['empty']} | {row['error']} "
                 f"| {row['wrong_tool']} | {row['is_error']} |"
             )
+        lines.append("")
+
+    first_tool = summary["first_tool"]
+    if (
+        summary["verdicts"]
+        or summary["unrated_denominator"] > 0
+        or any(count > 0 for count in first_tool.values())
+    ):
+        lines.append("## Tool choice sufficiency")
+        lines.append(
+            "| target | useful | partial | empty | error | wrong_tool | unrated | is_error |"
+        )
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for target, row in sorted(summary["verdicts"].items()):
+            lines.append(
+                f"| {target} | {row['useful']} | {row['partial']} | {row['empty']} "
+                f"| {row['error']} | {row['wrong_tool']} | {row['unrated']} "
+                f"| {row['is_error']} |"
+            )
+        lines.append(
+            f"first tool: hit={first_tool['hit']} | miss={first_tool['miss']} "
+            f"| unrated={first_tool['unrated']}"
+        )
+        for key, count in sorted(summary["switch_reasons"].items()):
+            lines.append(f"- {key}: {count}")
+        lines.append(
+            f"unrated: {summary['unrated_numerator']}/"
+            f"{summary['unrated_denominator']} ({summary['unrated_rate']:.1%})"
+        )
         lines.append("")
 
     if summary["misses"]:

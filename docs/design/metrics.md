@@ -118,7 +118,7 @@ data.totalCount == 0 或顶层 totalCount == 0 → empty
 | 批次 | 日期 | 目标指标 | 控制指标 | 结果 |
 |---|---|---|---|---|
 | B12 | 2026-12-02 | `over_threshold_invoke_rate` ↑；`re_search_chain_count` ↓；`re_search_chain_long_share` ↓；`keyword_starvation` → 0；`search_to_invoke_rate` ↑ | `signpost_rate`；`invoke_error_rate`；`never_shown_invoke_rate`；`wrong_tool_rate` | 按「样本门槛」逐项回看；未达门槛项只报数字并登记/更新 O 项 |
-| B13 | 2026-12-03 | `unrated_target_rate` ≤20%（报告 ≥10 份） | `report_coverage` 不降；`invoke_error_rate` 不该动 | 工具与基线已交付（2026-12-03）；现有 6 份报告 <10 门槛，待部署后新日志；其余四项为观察项，首跑定基线，软判据（**不作达标判定**）：`single_tool_round_share` 不降、`switch_after_miss` 不升、`first_tool_useful_rate` 升 |
+| B13 | 2026-12-03 | `unrated_target_rate` ≤20%（报告 ≥10 份） | `report_coverage` 不降；`invoke_error_rate` 不该动 | 工具与基线已交付（2026-12-03）；已部署 2026-12-03 11:51，报告 3/10 份 <10 门槛，只报数字不判定（过程记录见 roadmap O-13）；其余四项为观察项，首跑定基线，软判据（**不作达标判定**）：`single_tool_round_share` 不降、`switch_after_miss` 不升、`first_tool_useful_rate` 升 |
 
 ## 基线记录
 

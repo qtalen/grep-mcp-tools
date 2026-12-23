@@ -44,7 +44,7 @@
 | 提示注入防护 | 上游描述经搜索结果流入下游的风险，与直挂上游完全相同；代理不加重也不缓解（已接受风险） |
 | config.json 内容进索引 | 密钥边界：config 只用于拉起上游进程；唯一例外是用户显式 `description` 注入被动 description 信道（D-33），其余字段不落 JSONL、不进搜索结果 |
 | 调用结果截断 | 透传原则：上游返回什么是上游的事（D-06） |
-| 鉴权/授权 | v1 定位本地单用户 stdio 进程 |
+| 代理自身的下游鉴权/授权 | v1 定位本地单用户 stdio 进程；上游 OAuth 账号登录由代理作为客户端自动完成（B14/D-44），不属于此项 |
 | 多工具批量调用 | 一次只调一个，接口极简 |
 | 代理自身 HTTP 服务形态 | v1 只 stdio；团队共享实例场景留给 v2（D-16） |
 | 工具治理/白名单 | 按下游客户端过滤可搜可调的上游工具——企业管控诉求，v2 候选 |
@@ -58,9 +58,9 @@
 | 平台 | 开发机 Windows（cmd.exe）；部署目标为公司内网主机 | 路径、编码、系统代理坑按 Windows 实测处理；全部文件 IO 显式 UTF-8 |
 | 运行时 | Python 3.11+ + uv；纯 Python 零二进制依赖（黄金律 5） | 不引 rg 等外部可执行文件（D-12） |
 | 协议 | 官方 `mcp` SDK 2.x，钉 2.3.0，v2 API 词汇（`MCPServer` / `Client` / `httpx2`） | 上游三传输 stdio / Streamable HTTP / SSE（D-08）；SDK 升级须重跑开工首验 |
-| 下游形态 | v1 仅 stdio、单客户端；首个宿主为 LangChain DeepAgents 经 langchain-mcp-adapters 挂载 | 不做鉴权/多客户端并发/代理 HTTP 形态（D-16） |
+| 下游形态 | v1 仅 stdio、单客户端；首个宿主为 LangChain DeepAgents 经 langchain-mcp-adapters 挂载 | 代理自身不做下游鉴权/多客户端并发/代理 HTTP 形态（D-16；上游 OAuth 自动登录见 B14/D-44） |
 | 网络 | 公司内网不通 GitHub、通 PyPI（或镜像源）；开发留在 GitHub | 分发走 PyPI 公共包（D-19），源码不依赖内网可达 |
-| 保密 | config 只用于拉起上游进程；唯一例外是用户显式编写的 `mcpServers.<name>.description`（注入 `search_mcp_tool` 的 description，属用户主动公开内容）；其余任何字段不落 JSONL、不进搜索响应。另：`--feedback` 的报告含用户消息原文与意图摘要（D-40，`user_message` 必填），仅限测试/诊断开启，本地日志与 gitignore 纪律同调用日志 | 密钥边界；索引里没有 config 内容 |
+| 保密 | config 只用于拉起上游进程；唯一例外是用户显式编写的 `mcpServers.<name>.description`（注入 `search_mcp_tool` 的 description，属用户主动公开内容）；其余任何字段不落 JSONL、不进搜索响应。上游 OAuth 自动登录产生的 token 与客户端登记信息落盘 `<config 目录>/oauth_tokens/<服务名>.json`（gitignore；登录事件只写 stderr、不写调用日志），同样不进 JSONL、搜索响应与状态快照。另：`--feedback` 的报告含用户消息原文与意图摘要（D-40，`user_message` 必填），仅限测试/诊断开启，本地日志与 gitignore 纪律同调用日志 | 密钥边界；索引里没有 config 内容 |
 | 依赖怪癖 | 下游宿主的 env 白名单可能不含 `NO_PROXY`；Windows 系统代理会劫持 loopback | loopback 上游 `trust_env=False`（D-24） |
 
 ## 术语速查（术语——一句话人话）

@@ -236,6 +236,55 @@ The transport is inferred from the fields: exactly one of `command` / `url` must
 syntax. `description` is the only config field that enters the prompt; never put secrets
 there.
 
+### Zero-config OAuth for HTTP/SSE upstreams
+
+An HTTP or SSE upstream whose `headers` do **not** contain `Authorization` (header names
+are matched case-insensitively) automatically uses OAuth 2.1 authorization code + PKCE
+with dynamic client registration. No extra config field, settings key or dependency is
+needed:
+
+```json
+{
+  "mcpServers": {
+    "tavily": { "type": "http", "url": "https://mcp.tavily.com/mcp/" }
+  }
+}
+```
+
+- **Startup stays non-blocking.** A handshake that needs a person is marked unreachable
+  with `OAuth login required`; other upstreams start normally. Once startup finishes, the
+  proxy prints all pending login links on **stderr** (one line per service, with the
+  service name) and opens them in the system browser **one at a time** in config order.
+  You may open any printed link in any order; a link completed early is skipped by the
+  queue.
+- **180-second login window.** The window starts when the login's turn begins (taking the
+  cross-process login lock, opening the browser, waiting for the callback and exchanging
+  the token all count). If a login fails or times out, it is not opened automatically
+  again in the same process; restarting the proxy allows another attempt. Logging in
+  successfully clears that state.
+- **Token storage and refresh.** Tokens live in
+  `<config file directory>/oauth_tokens/<server>.json` (atomic write, paired `tokens` +
+  `client_info` + absolute `expires_at`) with a `<server>.lock` file for cross-process
+  login/refresh exclusion. The directory is git-ignored. Expired tokens and 401/403
+  challenges are refreshed silently once; a refresh rejected with 4xx clears the stale
+  token file, while 5xx/network errors keep it for the next attempt.
+- **Calls during expiry.** If a live upstream rejects its token and refresh fails, the
+  invoke waits (at most 180 seconds in total) for a login; if the login succeeds, the same
+  call retries once on the reconnected client. On timeout/failure the tool returns a
+  normal `Proxy error:` / `transport_failure` message. Cancelling the call does not cancel
+  the background login, which can still finish and bring the upstream live.
+- **Secret boundary.** Login links are the only thing written to stderr besides
+  one-line reasons; tokens, `Authorization` headers and login links never appear in the
+  index JSONL, search results or descriptions, `_status.json`, `check_mcp_status`, the
+  optional call log (login events are not written to it at all) or stdout.
+- **Opting out / static auth.** If `headers` contains `Authorization` in any letter case,
+  OAuth is disabled completely and the header is sent as-is (today's behavior). stdio
+  upstreams never use OAuth. Omitting the header enables OAuth, but the first request is
+  sent without a token: a public upstream (or one using other auth headers such as
+  `X-Api-Key`) keeps working unchanged, and login starts only when the upstream answers
+  with an OAuth challenge. An upstream that expects a static `Authorization` header but
+  has none configured will therefore receive no token and trigger OAuth.
+
 ### Settings
 
 Every key is optional. Unknown keys fail fast (a typo must not silently fall back to a
@@ -303,6 +352,14 @@ tools_index/
   service's stale index is never treated as live.
 - `_status.json` is the persisted health snapshot; check it first when something is not
   searchable.
+
+### `oauth_tokens/`
+
+Created next to the config file only for HTTP/SSE upstreams that use OAuth (no
+`Authorization` header). It holds `<server>.json` (access/refresh token, client
+registration info and absolute `expires_at`) and `<server>.lock` (cross-process
+login/refresh lock). The directory is git-ignored; tokens never enter `tools_index/`,
+the call log or stdout, and login events are stderr-only.
 
 ### `call_log.jsonl` (optional, off by default)
 

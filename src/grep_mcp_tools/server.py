@@ -50,6 +50,15 @@ from grep_mcp_tools.index import (
     handshake_all,
     load_live_tools,
 )
+from grep_mcp_tools.oauth import (
+    LOGIN_WAIT_SECONDS,
+    OAuthLoginCoordinator,
+    OAuthLoginRequired,
+    is_oauth_login_required,
+    oauth_login_required_for,
+    oauth_login_signal_for,
+    set_oauth_lock_wait,
+)
 from grep_mcp_tools.search import (
     SearchContext,
     LiveServer,
@@ -317,6 +326,7 @@ class ProxyServer:
         index_root: Path | None = None,
         call_log: CallLog | None = None,
         feedback: bool = False,
+        login_coordinator: OAuthLoginCoordinator | None = None,
     ) -> None:
         self.config = config
         self.registry = registry
@@ -324,6 +334,7 @@ class ProxyServer:
         self.index_root = Path(index_root) if index_root is not None else config.index_root()
         self.call_log = call_log
         self.feedback = bool(feedback) and call_log is not None
+        self.login_coordinator = login_coordinator
         self._tracker = _FeedbackTracker() if self.feedback else None
         self._known_tools = self._load_known_tools()
         self._roster_signature = self._current_roster_signature()
@@ -737,7 +748,9 @@ class ProxyServer:
                 # （重握手窗口），此时同样报"不可达"而非 AttributeError。
                 if connection.client is None:
                     return self._unreachable_error(server_name)
-                return await connection.client.call_tool(tool_name, arguments)
+                return await self._call_upstream(
+                    server_name, tool_name, arguments
+                )
         except MCPError as exc:
             if str(exc.code) == str(CONNECTION_CLOSED):
                 # 连接已死（进程退出/传输关闭）不是上游业务错误——
@@ -755,6 +768,111 @@ class ProxyServer:
             return _proxy_error(
                 f"Proxy error: call to {target!r} failed: {reason}. "
                 "Run check_mcp_status if the service looks unhealthy."
+            )
+
+    async def _call_with_oauth_signal(
+        self,
+        server_name: str,
+        connection,
+        tool_name: str,
+        arguments: dict,
+    ) -> CallToolResult:
+        """调用上游；同时监听认证器的需要登录信号（SSE post_writer 会吞掉认证异常）。"""
+        client = connection.client
+        call_task = asyncio.create_task(client.call_tool(tool_name, arguments))  # type: ignore[union-attr]
+        signal = oauth_login_signal_for(self.config.config_path, server_name)
+        if signal is None:
+            return await call_task
+        waiter = asyncio.create_task(signal.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {call_task, waiter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if call_task in done:
+                return call_task.result()
+            call_task.cancel()
+            with contextlib.suppress(BaseException):
+                await call_task
+            raise OAuthLoginRequired()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+            with contextlib.suppress(BaseException):
+                await waiter
+            if not call_task.done():
+                call_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await call_task
+
+    async def _call_upstream(
+        self, server_name: str, tool_name: str, arguments: dict
+    ) -> CallToolResult:
+        """调用上游；live OAuth 上游续期失败时挂起登录（≤180 秒）并重试一次。"""
+        connection = self.connections[server_name]
+        coordinator = self.login_coordinator
+        window = coordinator.window_seconds if coordinator is not None else float(LOGIN_WAIT_SECONDS)
+        set_oauth_lock_wait(self.config.config_path, server_name, window)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            return await self._call_with_oauth_signal(
+                server_name, connection, tool_name, arguments
+            )
+        except Exception as exc:
+            login_needed = is_oauth_login_required(exc) or oauth_login_required_for(
+                self.config.config_path, server_name
+            )
+            if not login_needed:
+                raise
+            if coordinator is None:
+                raise
+            remaining = max(0.0, window - (loop.time() - started))
+            login_task = coordinator.request_login(
+                server_name, immediate=True, window_budget=remaining
+            )
+            if login_task is None:
+                raise RuntimeError(
+                    "OAuth login was not completed (previous attempt failed in this process)"
+                ) from None
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"OAuth login was not completed within {window:g}s"
+                ) from None
+            done, _ = await asyncio.wait({login_task}, timeout=remaining)
+            if not done:
+                raise RuntimeError(
+                    f"OAuth login was not completed within {window:g}s"
+                ) from None
+            ok = False
+            try:
+                ok = login_task.result() is True
+            except Exception:
+                ok = False
+            if not ok:
+                raise RuntimeError(
+                    f"OAuth login was not completed within {window:g}s"
+                ) from None
+            if connection.client is None:
+                raise RuntimeError("upstream unavailable after OAuth login")
+            return await self._call_with_oauth_signal(
+                server_name, connection, tool_name, arguments
+            )
+
+    async def _complete_oauth_login(self, server_name: str) -> None:
+        """后台登录成功：重握手 → 写状态快照 → 刷新轮尾同步（roster/通知）。"""
+        connection = self.connections.get(server_name)
+        restart = getattr(connection, "restart", None)
+        if restart is not None:
+            await restart(
+                self.config.settings.handshake_timeout, self.registry, self.index_root
+            )
+        write_status_json(self.registry, self.index_root)
+        try:
+            await self.sync_after_refresh()
+        except Exception as exc:
+            print(
+                f"grep-mcp-tools: post-login sync failed: {describe_error(exc)}",
+                file=sys.stderr,
             )
 
     def _unreachable_error(self, server_name: str) -> CallToolResult:
@@ -833,6 +951,7 @@ async def run_proxy(
     registry = HealthRegistry()
     connections = await handshake_all(config, registry)
     refresh_task: asyncio.Task | None = None
+    coordinator: OAuthLoginCoordinator | None = None
     try:
         write_status_json(registry, config.index_root())
         if call_log is not None:
@@ -848,20 +967,32 @@ async def run_proxy(
         proxy = ProxyServer(
             config, registry, connections, call_log=call_log, feedback=feedback
         )
+        coordinator = OAuthLoginCoordinator(config, on_success=proxy._complete_oauth_login)
+        proxy.login_coordinator = coordinator
+        startup_logins = [
+            name
+            for name in config.servers
+            if getattr(connections.get(name), "oauth_login_required", False)
+        ]
+        coordinator.enqueue_startup(startup_logins)
         refresh_task = asyncio.create_task(
             run_refresh_loop(proxy, config, registry, connections)
         )
         await proxy.mcp.run_stdio_async()
     finally:
-        await _shutdown(refresh_task, connections.values())
+        await _shutdown(refresh_task, connections.values(), coordinator)
 
 
-async def _shutdown(refresh_task: asyncio.Task | None, connections) -> None:
-    """退出时序：cancel 刷新 → 等待其结束 → 逆序回收全部上游连接。"""
+async def _shutdown(
+    refresh_task: asyncio.Task | None, connections, coordinator=None
+) -> None:
+    """退出时序：cancel 刷新 → 等待其结束 → 取消登录任务 → 逆序回收全部上游连接。"""
     if refresh_task is not None:
         refresh_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await refresh_task
+    if coordinator is not None:
+        await coordinator.close()
     await close_all(connections)
 
 
@@ -876,6 +1007,16 @@ async def _refresh_round(proxy: "ProxyServer", config: Config, registry, connect
     await asyncio.gather(
         *(conn.refresh(timeout, registry, index_root) for conn in connections.values())
     )
+    coordinator = getattr(proxy, "login_coordinator", None)
+    if coordinator is not None:
+        needing_login = [
+            name
+            for name in config.servers
+            if connections.get(name) is not None
+            and getattr(connections[name], "oauth_login_required", False)
+        ]
+        if needing_login:
+            coordinator.enqueue_startup(needing_login)
     # 轮尾同步块：盘上状态 = 内存状态；校验表与索引永不脱节。
     # 两阶段各自兜底：一处失败（如 Windows 上 _status.json 被占用）只
     # 记一行 stderr，不连带跳过另一处——否则持续写盘失败会把

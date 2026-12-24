@@ -24,6 +24,11 @@ from urllib.parse import urlparse
 
 from grep_mcp_tools.config import Config, ServerEntry
 from grep_mcp_tools.health import HealthRegistry
+from grep_mcp_tools.oauth import (
+    build_oauth_auth,
+    is_oauth_login_required,
+    oauth_login_required_for,
+)
 from grep_mcp_tools.search import IndexedTool
 
 __all__ = [
@@ -168,7 +173,7 @@ def http_client_factory(url: str):
 
 
 @asynccontextmanager
-async def _http_transport(entry: ServerEntry):
+async def _http_transport(entry: ServerEntry, config_path: Path | None = None):
     """Streamable HTTP 传输；loopback 绕过代理，headers 经客户端注入。
 
     terminate_on_close=False（D-27）：关闭时不向服务端发 DELETE 会话终止
@@ -177,15 +182,20 @@ async def _http_transport(entry: ServerEntry):
     """
     url = entry.url or ""
     factory = http_client_factory(url)
-    async with factory(headers=entry.headers or None) as http_client:
+    auth = build_oauth_auth(entry, config_path) if config_path is not None else None
+    async with factory(headers=entry.headers or None, auth=auth) as http_client:
         async with streamable_http_client(
             url, http_client=http_client, terminate_on_close=False
         ) as streams:
             yield streams
 
 
-def client_for(entry: ServerEntry) -> Client:
-    """按 config 条目构造上游 Client（握手与 invoke 共用）。"""
+def client_for(entry: ServerEntry, config_path: Path | None = None) -> Client:
+    """按 config 条目构造上游 Client（握手与 invoke 共用）。
+
+    HTTP/SSE 且 headers 无 ``Authorization`` 时挂 OAuth 静默认证器；
+    写了 ``Authorization`` 头或 stdio 的上游不挂（行为不变）。
+    """
     if entry.transport == "stdio":
         params = StdioServerParameters(
             command=entry.command or "",
@@ -195,14 +205,16 @@ def client_for(entry: ServerEntry) -> Client:
         return Client(params)
     if entry.transport == "sse":
         url = entry.url or ""
+        auth = build_oauth_auth(entry, config_path) if config_path is not None else None
         return Client(
             sse_client(
                 url,
                 headers=entry.headers or None,
                 httpx_client_factory=http_client_factory(url),
+                auth=auth,
             )
         )
-    return Client(_http_transport(entry))
+    return Client(_http_transport(entry, config_path))
 
 
 def describe_error(exc: BaseException) -> str:
@@ -226,7 +238,7 @@ async def handshake_all(
     """
     index_root = config.index_root()
     timeout = config.settings.handshake_timeout
-    connections = [UpstreamConnection(entry) for entry in config.servers.values()]
+    connections = [UpstreamConnection(entry, config.config_path) for entry in config.servers.values()]
     await asyncio.gather(
         *(connection.start(timeout, registry, index_root) for connection in connections)
     )
@@ -255,10 +267,14 @@ class UpstreamConnection:
     其他任务只通过 ``client`` 发请求（SDK 的请求通道跨任务安全）。
     """
 
-    def __init__(self, entry: ServerEntry) -> None:
+    def __init__(
+        self, entry: ServerEntry, config_path: Path | None = None
+    ) -> None:
         self.entry = entry
+        self.config_path = config_path
         self.client: Client | None = None
         self.instructions: str | None = None
+        self.oauth_login_required = False
         self.lock = asyncio.Lock()  # 同一上游 invoke 串行化
         self._task: asyncio.Task | None = None
         self._ready: asyncio.Future | None = None
@@ -272,6 +288,7 @@ class UpstreamConnection:
     ) -> None:
         self.client = None  # 防御：不变式对任何调用点成立（非 live 态必 None）
         self.instructions = None  # 非 live 态不保留旧说明
+        self.oauth_login_required = False
         loop = asyncio.get_running_loop()
         self._ready = loop.create_future()
         self._shutdown = asyncio.Event()
@@ -289,7 +306,12 @@ class UpstreamConnection:
             async with AsyncExitStack() as stack:
                 try:
                     async with asyncio.timeout(timeout):
-                        client = await stack.enter_async_context(client_for(self.entry))
+                        factory = (
+                            client_for(self.entry, self.config_path)
+                            if self.config_path is not None
+                            else client_for(self.entry)
+                        )
+                        client = await stack.enter_async_context(factory)
                         listing = await client.list_tools()
                     tools = list(listing.tools)
                 except TimeoutError:
@@ -298,7 +320,14 @@ class UpstreamConnection:
                     _log_failure(self.entry.name, reason)
                     return
                 except Exception as exc:  # 上游故障一律 fail-soft（黄金律 4）
-                    reason = describe_error(exc)
+                    if is_oauth_login_required(exc) or (
+                        self.config_path is not None
+                        and oauth_login_required_for(self.config_path, self.entry.name)
+                    ):
+                        self.oauth_login_required = True
+                        reason = "OAuth login required"
+                    else:
+                        reason = describe_error(exc)
                     registry.record_unreachable(self.entry.name, reason=reason)
                     _log_failure(self.entry.name, reason)
                     return
@@ -314,6 +343,7 @@ class UpstreamConnection:
                     self.client = None
                     self.instructions = None
                     return
+                self.oauth_login_required = False
                 registry.record_live(self.entry.name, tool_count=len(tools))
                 self._ready.set_result(None)
                 await self._shutdown.wait()
@@ -358,13 +388,13 @@ class UpstreamConnection:
             and not self._task.done()
         )
 
-    async def _restart(
+    async def restart(
         self,
         timeout: int,
         registry: HealthRegistry,
         index_root: Path,
     ) -> None:
-        """同回合自愈：stop（清 client）+ start（重握手，含 stdio respawn）。"""
+        """同回合自愈/登录成功后重连：stop（清 client）+ start（重握手，含 stdio respawn）。"""
         await self.stop()
         await self.start(timeout, registry, index_root)
 
@@ -386,7 +416,7 @@ class UpstreamConnection:
             return
         async with self.lock:
             if not self._is_alive():
-                await self._restart(timeout, registry, index_root)
+                await self.restart(timeout, registry, index_root)
                 return
             try:
                 async with asyncio.timeout(timeout):
@@ -395,7 +425,7 @@ class UpstreamConnection:
             except Exception:
                 # 半死（重拉抛错/超时）→ 同回合 stop+start 重握手；
                 # 重启成败由 start 内部按既有纪律记录，这里不额外出声。
-                await self._restart(timeout, registry, index_root)
+                await self.restart(timeout, registry, index_root)
                 return
             try:
                 write_tools_index(self.entry.name, tools, index_root)

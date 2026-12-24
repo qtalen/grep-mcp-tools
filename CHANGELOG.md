@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Zero-config OAuth login for HTTP/SSE upstreams whose `headers` do not contain
+  `Authorization`: startup stays non-blocking and marks the upstream unreachable, then
+  background login prints one link per pending service on stderr and opens the system
+  browser one at a time (180-second window; failure is not retried automatically in the
+  same process). Tokens, client registration and absolute expiry live under
+  `<config dir>/oauth_tokens/<server>.json` (atomic, cross-process lock; git-ignored) and
+  are refreshed silently on expiry/401; an invoke that loses its token waits for login
+  and retries once. Login events are stderr-only and never enter the index, search,
+  `_status.json`, `check_mcp_status`, call log or stdout. Upstreams that set
+  `Authorization` and all stdio upstreams are unchanged.
 - Optional round feedback (`--feedback`, off by default, test/diagnostic only): implies
   `--call-log` and registers a fourth tool, `report_mcp_usage`, which the model calls once
   per user turn to report the user's message, intent, targets used, outcome, per-tool

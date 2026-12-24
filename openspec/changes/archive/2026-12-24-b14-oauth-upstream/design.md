@@ -27,7 +27,7 @@ SDK 事实（已核对 `mcp 2.3.0` 源码）：
 包装层必须补齐：
 1. **绝对过期时间**：token 文件额外存 `expires_at`（= 获取时刻 + `expires_in`，epoch 秒）；加载时换算成 SDK 的 `token_expiry_time`。`TokenStorage` 实现负责读写；在 `set_tokens` 时写 `expires_at` 与 `expires_in`。
    - **成对写入**：`set_tokens(tokens)` 一次性原子写入「本次换到的 tokens + 本进程内存中的 client_info」（不保留盘上旧 client_info），避免多进程准备阶段的 client_info 覆盖导致 token 与 client_id 错配。`set_client_info` 在准备阶段只更新内存，不落盘；只有持登录锁完成换 token 的进程才把二者成对写入文件。
-2. **401/403 静默路径**：自定义 `OAuthClientProvider` 子类或 `httpx2.Auth` 包装。收到 401/403 时先取锁重读 token 文件——若文件比内存新且可用，替换内存 token 并重试；否则若 `refresh_token` 存在，锁内做一次静默 refresh 并重试；仍失败才转入交互（握手阶段抛 `OAuthLoginRequired`；刷新轮/调用阶段进入挂起/后台登录）。（`refresh` 失败分两类见 §3 第 3 条。）
+2. **401 / 403 `insufficient_scope` 静默路径**：自定义 `OAuthClientProvider` 子类或 `httpx2.Auth` 包装。收到 401 或 403 且 `WWW-Authenticate` 含 `error="insufficient_scope"` 时先取锁重读 token 文件——若文件比内存新且可用，替换内存 token 并重试；否则若 `refresh_token` 存在，锁内做一次静默 refresh 并重试；仍失败才转入交互（握手阶段抛 `OAuthLoginRequired`；刷新轮/调用阶段进入挂起/后台登录）。（`refresh` 失败分两类见 §3 第 3 条。）
 3. **非交互模式不登记**：非交互握手在判断「无可用 token 且无法静默续期」后，**先于 SDK 的动态登记步骤**立即抛 `OAuthLoginRequired`（不向授权服务器发 `/register`，不用占位 `redirect_uri`）；动态登记只在启动/刷新触发的后台登录任务（或 invoke 触发的登录任务）里用本次真实的 `127.0.0.1:<port>` 回调地址做一次。`redirect_handler` 在非交互标记下同样立即抛 `OAuthLoginRequired`，不打开浏览器、不等回调。异常由本层捕获，stderr 一行原因，不泄漏 SDK logger traceback：导入 `oauth.py` 时给 SDK OAuth logger（`mcp.client.auth.*`）挂过滤并禁止向 root 传播，由本层统一输出一行原因（不靠调用点捕获，因 SDK 先 `logger.exception` 再 raise）。
 4. **客户端元数据**：动态登记时显式带上 `token_endpoint_auth_method="none"`、`grant_types=["authorization_code","refresh_token"]`；若已存 client_info 的 `redirect_uris` 与本次回调地址不一致，丢弃旧 client_info 重新登记。
 
@@ -53,7 +53,7 @@ SDK 事实（已核对 `mcp 2.3.0` 源码）：
 
 ### 5. 调用中挂起登录（`server.py` invoke 路径）
 
-- invoke 使用上游 client 发起；若 OAuth provider 在调用阶段收到 401/403 且静默重读/续期都失败，且该上游是本进程 live 的 OAuth 上游：
+- invoke 使用上游 client 发起；若 OAuth provider 在调用阶段收到 401 或 403 `insufficient_scope` 且静默重读/续期都失败，且该上游是本进程 live 的 OAuth 上游：
   - provider 立即抛出特定标记异常并结束本次请求流程（不在 provider/SDK 流程内等回调、不自己换 token）；invoke 捕获取标记后触发/加入该上游的独立登录任务（见 §4：准备→取锁→打开浏览器→等回调→换 token 均由该任务完成，不受启动队列中其他上游阻塞，受同一把跨进程锁与失败不重弹/成功后可再触发规则约束）。
   - 当前调用以共享 future 等待登录任务结果，从调用进入等待起总计 ≤180 秒（含等锁、准备与等回调）。
   - 成功：登录任务已完成换 token、成对写文件并重握手；invoke 在该上游重握手后的 client/新 token 上重试一次，返回原样结果，上游保持 live。（不再由 SDK 流程内重试，避免登录任务与请求各换一次 token 重放授权码。）
@@ -77,7 +77,7 @@ SDK 事实（已核对 `mcp 2.3.0` 源码）：
 - [风险] 挂起 invoke 180 秒可能超过宿主工具超时，被宿主先掐断 → 已登记 O-16；取消时登录任务 shield 继续，完成后上线。
 - [风险] SDK 内部实现（私有 `_auth_flow`/`_initialize`）在补丁处可能有版本耦合 → 依赖固定 `mcp==2.3.0`；单元测试直接覆盖 401/过期/重读/续期路径。
 - [风险] 多进程同时准备时各自向授权服务器登记一次不同回调地址的客户端（只有持锁完成登录者的 client_info 成对落盘；另一份登记会遗留在授权服务器侧成为未使用客户端） → 不造成 token/客户端错配；对登记限流的 AS 影响有限，按上游实际表现观察。
-- [取舍] token 文件与锁同目录，锁粒度按上游；不追求目录级锁，换取不同上游并行登录互不阻塞（浏览器自动弹仍串行）。
+- [取舍] token 文件与锁同目录，锁粒度按上游；不追求目录级锁，换取不同上游并行登录互不阻塞（后台队列的浏览器自动弹仍串行；调用触发立即打开、不受队列阻塞）。
 
 ## Migration Plan
 
@@ -89,12 +89,22 @@ SDK 事实（已核对 `mcp 2.3.0` 源码）：
 
 - 真端点联调确认：Tavily 是否接受 `127.0.0.1` 临时端口回调与 `token_endpoint_auth_method="none"`；harness 子进程能否打开桌面浏览器。不成立则停下找用户。
 
-## 验证记录（2026-12-23）
+## 验证记录（2026-12-23 / 2026-12-24）
 
-- 全量单测：`uv run --no-sync pytest tests/unit -q` → **592 passed in 60.44s**（`.venv` 内 `grep-mcp-tools.exe` 被已在运行的代理进程占用，`uv run` 同步失败，改用 `--no-sync` 跑同一环境）。
-- 全量 e2e：`uv run --no-sync pytest tests/e2e -n 4 -q` → **88 passed in 158.34s**（热跑 162.6s 墙钟；超出 D-28 的 150s 验收线约 8.3s，不静默超标；需向用户提出 D-28 修订）。OAuth e2e 新增代理进程启动恰为 2 次：`tests/e2e/test_h_oauth.py` 单测内启动两个代理进程（场景组 1/2），两者与测试进程共用同一假 OAuth 上游进程；该文件单跑 17.64s。
-- OAuth e2e 场景：启动 #1 未登录 → stderr 带服务名登录链接、unreachable、握手不登记（链接给出前准备阶段登记恰 1 次）、回调后自动 live、索引落盘、search 命中、invoke 调通；access 被拒 + refresh 4xx → invoke 挂起登录、第二次回调后同一次 invoke 成功、token 更新、仅 2 行登录链接；启动 #2 过期 token 静默 refresh 成功、无登录链接、`/register` 零新增、静态 `Authorization` 上游独立可搜可调且无 token 文件/无登录链接。
+- 审核修复（第 4 轮 reviewer 第一层问题，均已补红测并修复）：
+  1. 无 token 不再在发请求前抛 `OAuthLoginRequired`：先不带 token 发请求，公开/非 `Authorization` 鉴权上游照常成功，只有收到 401/403 `insufficient_scope` 挑战才进入登录判定；既有演示上游测试的静态 `Authorization` 变通头已全部撤销，恢复原覆盖。
+  2. 盘上 token 未过期但被拒且续期救不回时，认证器记录被拒的 access token（`rejected_access_token`），`complete_login` 不再因「盘上有可用 token」走捷径，改为真正弹登录并替换 token。
+  3. 刷新轮触发的登录改为 `enqueue_startup` 批量排队；协调器 `_open_gate` 只约束后台队列路径（启动/刷新轮），排队等门不计入 180 秒、拿到门后起算完整窗口；调用触发（`timeout` 给定）不取门、立即打开并保留自己的总窗口（符合规格「不受启动队列其他上游阻塞」）。`enqueue_startup` 排除已在 `_startup_pending` 的上游，避免刷新轮立刻重复准备；被拒 token 改在真正进入登录时读取，避免入队后 token 轮换造成误走「已有可用 token」捷径。
+  4. SSE 上游调用期认证异常被 SDK `post_writer` 吞掉的问题：认证器新增 `login_signal` 事件，`_call_upstream` 监听 call task 与登录信号，SSE 挑战时取消挂起调用并进入同一登录/重试流程；`mcp.client.sse` logger 过滤 `OAuthLoginRequired` traceback；假服务补 `/sse` 与 `/messages/` 端点，新增 SSE 调用期 401 重登录重试测试。
+  5. `_is_challenge` 对齐 SDK：401 或 403 且 `WWW-Authenticate` 含 `error="insufficient_scope"` 才算挑战；普通 403 原样返回。
+  6. 补 V10 进程级退出覆盖：e2e 场景组 1 末尾触发第三次登录等待后关闭 stdio，测得到进程正常退出耗时 <8s、回调端口已拒绝连接；该场景仍复用 2 个代理进程启动，不增加 OAuth e2e 启动预算。
+  7. 顺手处理：`client_for` 不再为 HTTP 分支重复构造认证器；`restart` 去重；`run_proxy` teardown 走 `_shutdown(..., coordinator)` 顺序（cancel 刷新 → 关协调器 → 关连接）；回调 `state` 校验对非 ASCII 安全；被拒 token 在登录入口实时读取且 `_mark_ok` 不再提前清掉它（只有 token 真正换新才清），避免并发请求抹掉拒绝记录。
+  8. 复验 N1（串行门挡住调用触发登录，违反 spec「不受启动队列其他上游阻塞」）：改为队列路径取门且门后起算窗口、调用路径不取门；新增 N1 红测（A 占启动队列等回调时 B invoke 触发登录须远早于 A 的窗口就打开并成功）与刷新轮双上游经 `_refresh_round` 入队串行测试（替换原先断言「immediate 被门挡住」的反规格测试），并为被拒 token 补启动队列入口回归。
+- 全量单测：`uv run --no-sync pytest tests/unit -q` → **600 passed in 64.83s**（`.venv` 内 `grep-mcp-tools.exe` 被已在运行的代理进程占用，`uv run` 同步失败，改用 `--no-sync` 跑同一环境；另含 `test_oauth_review_fixes.py` 8 个回归测试）。
+- 全量 e2e：`uv run --no-sync pytest tests/e2e -n 4 -q` → **88 passed in 170.21s**（热跑 174.7s 墙钟；超出 D-28 的 150s 验收线，已向用户提出 D-28 修订；用户裁定保持 150s 不处理，记录实测事实，不改 D-28、不登记 O 项）。OAuth e2e 新增代理进程启动恰为 2 次：`tests/e2e/test_h_oauth.py` 单测内启动两个代理进程（场景组 1/2），两者与测试进程共用同一假 OAuth 上游进程。
+- OAuth e2e 场景：启动 #1 未登录 → stderr 带服务名登录链接、unreachable、握手不登记（链接给出前准备阶段登记恰 1 次）、回调后自动 live、索引落盘、search 命中、invoke 调通；access 被拒 + refresh 4xx → invoke 挂起登录、第二次回调后同一次 invoke 成功、token 更新、仅 2 行登录链接；末尾再触发登录等待后关 stdio 快速正常退出且回调端口关闭；启动 #2 过期 token 静默 refresh 成功、无登录链接、`/register` 零新增、静态 `Authorization` 上游独立可搜可调且无 token 文件/无登录链接；stderr 均无 `Traceback`/`never retrieved`。
 - 无头/浏览器不可用冒烟（5.4）：以单测替身 `webbrowser.open → False` 模拟无桌面（Windows 真实 `BROWSER` 找不到命令会回落默认浏览器，故不在带桌面机器上直接设不存在命令）；stderr 仍有带服务名的完整链接、上游保持 unreachable、不崩、`coordinator.close()` 正常退出。无真实无头环境，已记录替代方式；无桌面手工登录入口仍属 O-15。
-- 变异检查：1.4（大小写敏感判定、省略 `expires_at`、握手先登记）、2.3（过期不静默刷新、401 不续期、refresh 非 200 清 token、锁内不重读）、3.3（刷新轮不入队、退出不关回调监听、token 泄露到 stderr）、4.3（失败后可重复自动弹、invoke 取消连带取消登录）逐项改坏实现后对应测试均失败，已还原实现并复跑全绿。
+- 变异检查：首轮 1.4（大小写敏感判定、省略 `expires_at`、握手先登记）、2.3（过期不静默刷新、401 不续期、refresh 非 200 清 token、锁内不重读）、3.3（刷新轮不入队、退出不关回调监听、token 泄露到 stderr）、4.3（失败后可重复自动弹、invoke 取消连带取消登录）逐项改坏实现后对应测试均失败并还原；审核修复新增的回归测试亦在修复前全部跑红（首轮 6 个：5 个失败 + 1 个正例守卫；复验 N1 新增 2 个：N1 失败、刷新轮串行通过）。
+- e2e 复跑说明：N1 修复后首次 `-n 4` 与第二次 `-n 4` 各出现演示夹具偶发 unreachable（分别 8 例/1 例，集中在 `test_b_search`、`test_d_description`，目标用例单跑均绿），第三次 `-n 4` 全量 88 passed；最终以全绿热跑 170.21s 记录（已告知 D-28 超线，用户裁定保持 150s）。
 - `openspec validate b14-oauth-upstream --strict` 与 `openspec validate --specs --strict`（10/10）通过。
-- 真 Tavily 端点联调与 M1–M4 人工验证（1.3 / 6.3）待用户在场执行；记录要求见批次文档。
+- 真 Tavily 端点联调与 M1–M4 人工验证（1.3 / 6.3）：用户裁定稍后自行执行，本次保持未勾选并在归档/roadmap 记录中注明；记录要求见批次文档。

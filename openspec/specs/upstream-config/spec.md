@@ -4,6 +4,7 @@
 定义代理启动配置的格式、fail-fast 校验规则与空配置语义。配置是代理的唯一输入面：配置错误必须在启动时大声失败，绝不静默或半启动。
 
 ## Requirements
+
 ### Requirement: config 入口与条目格式
 
 代理 SHALL 通过 argv 参数 `--config <path>` 读取 JSON 配置文件。文件按 UTF-8 读取并容忍 BOM（Windows 编辑器常见）。格式与 Claude Code 的 mcpServers 同形：`mcpServers` 映射表 + 可选 `settings` 块。stdio 型条目含 `command`/`args`/`env`；HTTP 型条目含 `url`/`headers`，其中 `"type": "sse"` 表示旧式 HTTP+SSE 传输，缺省为 Streamable HTTP。服务条目 MAY 含可选 `description`（服务级能力说明，仅用于注入 `search_mcp_tool` 的 description；不落 JSONL 索引、不进搜索匹配域）。
@@ -142,3 +143,22 @@
 
 - **WHEN** `settings.index_dir` 为相对路径且进程 cwd 与 config 目录不同
 - **THEN** 索引目录解析为 config 同目录下的该路径
+
+### Requirement: HTTP 上游 OAuth 零配置语义
+
+config 格式 MUST 不新增任何 OAuth 专用字段，settings 键表 MUST 保持不变。HTTP/SSE 上游条目的 `headers` 不含 `Authorization`（键名大小写不敏感）时，该条目按启用 OAuth 的上游解析；`headers` 含 `Authorization` 的条目 MUST 保持既有解析与运行行为（不走 OAuth）。OAuth 运行时状态目录固定为 `<config 文件所在目录>/oauth_tokens/`，不提供 settings 覆盖键。
+
+#### Scenario: 仅 url 的条目合法且启用 OAuth
+
+- **WHEN** config 含 `{"mcpServers": {"svc": {"url": "https://example.com/mcp"}}}` 且无其他字段
+- **THEN** 配置校验通过，该条目按启用 OAuth 的 HTTP 上游处理，无需填写任何 OAuth 字段
+
+#### Scenario: 带 Authorization 头的条目行为不变
+
+- **WHEN** 某 HTTP 或 SSE 条目的 `headers` 含 `Authorization`
+- **THEN** 解析结果与既有实现一致，运行期不挂 OAuth、不读写 `oauth_tokens/`、不弹登录
+
+#### Scenario: 未知 settings 键仍 fail-fast
+
+- **WHEN** config 的 settings 含一个未知键（如拼写错误的 `oauth_dir`）
+- **THEN** 启动按结构错误 fail-fast 退出并指认未知键

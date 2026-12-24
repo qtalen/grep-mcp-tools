@@ -227,6 +227,9 @@ __marimo__/
 # grep-mcp-tools index output (generated at startup; never commit)
 tools_index/
 
+# OAuth token files and cross-process login/refresh locks (never commit)
+oauth_tokens/
+
 # Local proxy config (upstream servers may carry credentials; never commit)
 /config.json
 
